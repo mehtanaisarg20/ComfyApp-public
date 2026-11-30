@@ -1,0 +1,42 @@
+# Local machine configuration and credentials
+*.local
+*.local.*
+__pycache__/
+.env
+.env.*
+!.env.example
+local.properties
+comfyui-control-token.txt
+*.keystore
+*.jks
+
+# Android/Gradle outputs and caches
+.gradle/
+.gradle-*/
+.java-*/
+.kotlin/
+**/build/
+**/.cxx/
+**/captures/
+
+# Runtime logs, generated media, models and benchmark artifacts
+logs/
+tmp/
+.tmp/
+cache/
+hf-xet/
+backups/
+benchmark_runs/
+*.log
+*.apk
+*.aab
+*.mp4
+*.mov
+*.jpg
+*.jpeg
+*.png
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth

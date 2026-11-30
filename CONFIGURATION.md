@@ -1,0 +1,28 @@
+# Local configuration
+
+No credentials belong in source control. Existing phone Settings always override
+build-time connection defaults. Local configuration is deliberately ignored.
+
+1. Copy `deployment.example.properties` to `deployment.local.properties`.
+   Set the default ComfyUI, Tailscale and controller addresses. Optional
+   `debug.keystore` preserves your signing identity; never share that key.
+   `apk.directory` selects the ARM64 APK export directory.
+2. Copy `runtime.example.json` to `runtime.local.json`. Set existing ComfyUI,
+   Python, JDK 17, Android SDK and APK locations. Relative paths resolve from
+   the repository root. Use forward slashes in JSON and properties paths.
+3. Run `powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug`.
+   The wrapper uses repository-local Gradle cache and temporary directories.
+4. Run `scripts/start_comfyui_control.vbs` for the optional desktop helpers.
+   They read `runtime.local.json`; the controller token remains in its existing
+   ignored `comfyui-control-token.txt`. This token is never embedded in the APK.
+
+For a generic build without local defaults, use Gradle directly with JDK 17 and
+the Android SDK configured in your environment or ignored `local.properties`.
+The app supports configuring server addresses in Settings. Example Tailscale
+names are placeholders, not working endpoints.
+
+Current local values and signing paths were preserved in ignored files. Existing
+installed-app preferences are not erased or changed by this migration. Rebuilding
+is necessary to change build-time defaults. Model installation and ComfyUI custom
+nodes remain separate setup requirements; this change does not download models
+or modify the active ComfyUI environment.

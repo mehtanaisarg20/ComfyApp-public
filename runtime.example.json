@@ -1,0 +1,9 @@
+{
+  "comfy_root": "../ComfyUI",
+  "comfy_python": "../ComfyUI/.venv/Scripts/python.exe",
+  "launcher_python": "python",
+  "tailscale_exe": "tailscale",
+  "apk": "build/apks/ComfyApp-debug.apk",
+  "java_home": "path/to/jdk-17",
+  "android_sdk": "path/to/AndroidSDK"
+}
