@@ -40,3 +40,6 @@ benchmark_runs/
 *.ckpt
 *.pt
 *.pth
+gradle/wrapper/gradle-wrapper.jar
+gradle/wrapper/*.download
+**/secure_temp/

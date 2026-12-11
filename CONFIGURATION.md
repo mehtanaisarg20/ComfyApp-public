@@ -11,7 +11,8 @@ build-time connection defaults. Local configuration is deliberately ignored.
    Python, JDK 17, Android SDK and APK locations. Relative paths resolve from
    the repository root. Use forward slashes in JSON and properties paths.
 3. Run `powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug`.
-   The wrapper uses repository-local Gradle cache and temporary directories.
+   The wrapper uses repository-local Gradle cache and temporary directories. The
+   build script obtains the pinned Gradle wrapper JAR and verifies its SHA-256.
 4. Run `scripts/start_comfyui_control.vbs` for the optional desktop helpers.
    They read `runtime.local.json`; the controller token remains in its existing
    ignored `comfyui-control-token.txt`. This token is never embedded in the APK.
@@ -26,3 +27,18 @@ installed-app preferences are not erased or changed by this migration. Rebuildin
 is necessary to change build-time defaults. Model installation and ComfyUI custom
 nodes remain separate setup requirements; this change does not download models
 or modify the active ComfyUI environment.
+
+The source for ComfyAppSecure is in `backend/ComfyAppSecure`. Copy that folder
+into your ComfyUI `custom_nodes` directory and restart ComfyUI. Install its
+Python dependencies in the existing ComfyUI environment, not a second one.
+Check `/comfyapp_secure/status` before connecting. Other workflow-specific nodes
+and models must also be installed separately; the phone client does not contain
+an inference engine or model weights.
+
+For a clean build, the script uses `JAVA_HOME` and `ANDROID_HOME` when no local
+runtime configuration exists. Android SDK 35 and JDK 17 are required. The
+bootstrap downloads only the Gradle wrapper, not ComfyUI, its dependencies,
+custom nodes, or models. The secure node requires `cryptography`, `aiohttp`,
+Pillow, NumPy, and PyTorch in ComfyUI's Python environment. Install missing
+dependencies through that environment's own package manager and restart ComfyUI.
+Never overwrite an existing custom-node directory without first comparing it.

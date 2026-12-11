@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$config = Get-Content -LiteralPath (Join-Path $root 'runtime.local.json') -Raw | ConvertFrom-Json
+$configPath = Join-Path $root 'runtime.local.json'
+$config = if (Test-Path -LiteralPath $configPath) { Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json } else { $null }
 if ($config.java_home) { $env:JAVA_HOME = $config.java_home }
 if ($config.android_sdk) {
     $env:ANDROID_HOME = $config.android_sdk
@@ -12,6 +13,7 @@ $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 Push-Location $root
 try {
+    & (Join-Path $root 'bootstrap-gradle.ps1')
     & .\gradlew.bat @args
     exit $LASTEXITCODE
 } finally { Pop-Location }
