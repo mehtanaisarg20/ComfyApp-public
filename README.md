@@ -21,7 +21,7 @@ build downloads Gradle and Android/Gradle dependencies.
 Windows PowerShell:
 
 ```powershell
-git clone <private-repository-link> ComfyApp
+git clone https://github.com/mehtanaisarg20/ComfyApp.git ComfyApp
 cd ComfyApp
 Copy-Item runtime.example.json runtime.local.json
 Copy-Item deployment.example.properties deployment.local.properties
@@ -31,7 +31,7 @@ powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug
 Linux (Android SDK/JDK must be installed and configured):
 
 ```bash
-git clone <private-repository-link> ComfyApp
+git clone https://github.com/mehtanaisarg20/ComfyApp.git ComfyApp
 cd ComfyApp
 cp deployment.example.properties deployment.local.properties
 export JAVA_HOME=/path/to/jdk-17
