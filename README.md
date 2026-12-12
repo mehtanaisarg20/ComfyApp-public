@@ -5,34 +5,71 @@ Source and generated media use the ComfyAppSecure encrypted transport. Pixels
 necessarily exist in RAM/VRAM during inference; this is not protection against
 inspection of a live process.
 
-## Configure and build
+## Install from Git
 
-See [CONFIGURATION.md](CONFIGURATION.md). Copy the sanitized example files to
-their ignored local counterparts and point them at your existing installation.
-Use JDK 17, Android SDK 35, and the pinned Gradle wrapper. Dependencies are
-resolved through Google Maven and Maven Central.
+This repository contains the Android client, optional laptop controller, and
+ComfyAppSecure source. It does **not** contain ComfyUI, model weights, other
+custom nodes, a signing key, or user data. See [CONFIGURATION.md](CONFIGURATION.md)
+and [setup/assets-manifest.json](setup/assets-manifest.json) before setup.
+
+Requirements for building the Android app: JDK 17, Android SDK platform 35,
+Build Tools 34.0.0 (selected by the pinned Android Gradle Plugin 8.7.3), Git,
+and network access to Google Maven/Maven Central. The
+Gradle 8.10.2 wrapper and its bootstrap JAR are checksum-verified. The first
+build downloads Gradle and Android/Gradle dependencies.
+
+Windows PowerShell:
 
 ```powershell
+git clone <private-repository-link> ComfyApp
+cd ComfyApp
+Copy-Item runtime.example.json runtime.local.json
+Copy-Item deployment.example.properties deployment.local.properties
 powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug
 ```
 
-Separate ARM64 phone and x86_64 emulator APKs are written under
+Linux (Android SDK/JDK must be installed and configured):
+
+```bash
+git clone <private-repository-link> ComfyApp
+cd ComfyApp
+cp deployment.example.properties deployment.local.properties
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+bash ./build-local.sh :app:testDebugUnitTest :app:assembleDebug
+```
+
+The app builds separate ARM64 phone and x86_64 emulator APKs under
 `app/build/outputs/apk/debug`. The configured export task copies only ARM64.
-Keep your original signing key locally to retain in-place upgrade compatibility.
+Builds are debug-signed. The build helper reuses a locally configured key or an
+existing Android debug key; if neither exists, it creates a standard local debug
+key without overwriting anything. To update an existing installation, supply
+the same signing certificate and a higher version code; never publish the key.
 
 ## Backend requirements
 
-An existing ComfyUI installation, compatible model files, required custom nodes,
-and ComfyAppSecure must be installed separately. Configure its location and
-Python runtime in `runtime.local.json`. The optional desktop helpers can be
-started with `scripts/start_comfyui_control.vbs`.
+An existing ComfyUI installation, compatible model files, workflow-specific
+custom nodes, and ComfyAppSecure are separate prerequisites. The optional
+desktop controller requires Python 3.10 or newer and Tailscale for remote
+control. Use
+`python scripts/install_secure_node.py --comfy-root <ComfyUI-folder>` to copy
+the bundled secure-node source without overwriting an existing installation;
+install missing Python dependencies into ComfyUI's existing environment only.
+Use `scripts/link_comfyui.bat` on Windows or `bash scripts/link_comfyui.sh` on
+Linux to record the existing ComfyUI folder and Python runtime locally. On
+Windows, `scripts/start_comfyui_control.vbs` runs the optional controller in
+the background. On Linux, run `bash scripts/start_comfyui_control.sh` in a
+terminal. The controller binds to Tailscale when available and only stops a
+ComfyUI process it can safely identify as its own.
 
 Enter the laptop address in app Settings or provide build-time defaults in
 `deployment.local.properties`. Existing saved phone settings take precedence.
 For remote access, configure your own Tailscale network and server route.
 The controller token is generated locally and entered in app Settings; never
-commit or share it. Model-download automation and universal backend installation
-are not included in this source snapshot. Private assets must be imported locally.
+commit or share it. No model download automation is provided because the exact
+publisher revision/license for all referenced files is not established here.
+Import models and third-party custom nodes from their publishers. Private assets
+must remain outside this repository.
 
 ## Privacy and recovery
 

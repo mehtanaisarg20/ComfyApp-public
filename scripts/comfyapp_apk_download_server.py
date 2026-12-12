@@ -4,12 +4,13 @@ import hashlib
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 from local_config import configured_path
 
 APK = configured_path("apk", "build/apks/ComfyApp-debug.apk")
+MINIMAX_H3_APK = configured_path("minimax_h3_apk", "build/apks/MiniMaxH3Studio-debug.apk")
 HOST = "127.0.0.1"
 PORT = 8767
 CHUNK_SIZE = 1024 * 1024
@@ -25,27 +26,36 @@ class ApkHandler(BaseHTTPRequestHandler):
         self._serve(head_only=False)
 
     def _serve(self, *, head_only: bool) -> None:
-        if urlsplit(self.path).path != "/ComfyApp-debug.apk":
+        request = urlsplit(self.path)
+        if request.path != "/ComfyApp-debug.apk":
+            self.send_error(404)
+            return
+        app = parse_qs(request.query).get("app", ["comfyapp"])[0]
+        if app == "comfyapp":
+            apk, filename = APK, "ComfyApp-debug.apk"
+        elif app == "minimaxh3":
+            apk, filename = MINIMAX_H3_APK, "MiniMaxH3Studio-debug.apk"
+        else:
             self.send_error(404)
             return
         headers_sent = False
         try:
-            size = APK.stat().st_size
+            size = apk.stat().st_size
             digest = hashlib.sha256()
-            with APK.open("rb") as source:
+            with apk.open("rb") as source:
                 while chunk := source.read(CHUNK_SIZE):
                     digest.update(chunk)
             sha256 = digest.hexdigest()
             self.send_response(200)
             self.send_header("Content-Type", "application/vnd.android.package-archive")
             self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", 'attachment; filename="ComfyApp-debug.apk"')
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Cache-Control", "private, no-store")
             self.send_header("X-Artifact-SHA256", sha256)
             self.end_headers()
             headers_sent = True
             if not head_only:
-                with APK.open("rb") as source:
+                with apk.open("rb") as source:
                     while chunk := source.read(CHUNK_SIZE):
                         self.wfile.write(chunk)
         except (OSError, ConnectionError) as exc:

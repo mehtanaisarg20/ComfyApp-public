@@ -7,6 +7,7 @@ import ipaddress
 import json
 import logging
 import os
+import signal
 import shutil
 import secrets
 import socket
@@ -23,7 +24,7 @@ from urllib.parse import urlsplit
 from local_config import APP_ROOT, CONFIG, configured_path
 
 COMFY_ROOT = configured_path("comfy_root", "../ComfyUI")
-COMFY_PYTHON = configured_path("comfy_python", "../ComfyUI/.venv/Scripts/python.exe")
+COMFY_PYTHON = configured_path("comfy_python", str(COMFY_ROOT / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")))
 COMFY_USER_DIR = COMFY_ROOT / "user"
 COMFY_DATABASE = COMFY_USER_DIR / "comfyui.db"
 COMFY_BACKUP_DIR = APP_ROOT / "backups" / "cu130-promotion-20260926"
@@ -58,11 +59,19 @@ def comfy_healthy() -> bool:
 
 
 def tailscale_ipv4() -> str:
-    tailscale = Path(CONFIG.get("tailscale_exe") or shutil.which("tailscale") or "tailscale")
-    if not tailscale.is_file():
-        return "127.0.0.1"
+    configured = str(CONFIG.get("tailscale_exe") or "tailscale").strip()
+    tailscale = Path(configured).expanduser()
+    explicit_path = tailscale.is_absolute() or tailscale.parent != Path(".") or "/" in configured or "\\" in configured
+    if explicit_path:
+        executable = str(tailscale)
+        if not tailscale.is_file():
+            return "127.0.0.1"
+    else:
+        executable = shutil.which(configured)
+        if not executable:
+            return "127.0.0.1"
     try:
-        result = subprocess.run([str(tailscale), "ip", "-4"], capture_output=True, text=True, timeout=5, check=False)
+        result = subprocess.run([executable, "ip", "-4"], capture_output=True, text=True, timeout=5, check=False)
         candidate = result.stdout.strip().splitlines()[0]
         address = ipaddress.ip_address(candidate)
         if address.version == 4 and address in ipaddress.ip_network("100.64.0.0/10"):
@@ -118,7 +127,8 @@ class ComfyController:
             if self._process is not None and self._process.poll() is None:
                 return 202, self.status()
             if not COMFY_PYTHON.is_file() or not (COMFY_ROOT / "main.py").is_file():
-                return 503, {"error": "Linked ComfyUI Python or main.py was not found. Run scripts/link_comfyui.bat on the laptop."}
+                helper = "scripts/link_comfyui.bat" if os.name == "nt" else "scripts/link_comfyui.sh"
+                return 503, {"error": f"Linked ComfyUI Python or main.py was not found. Run {helper} on the ComfyUI host."}
             try:
                 runtime_check = subprocess.run(
                     [str(COMFY_PYTHON), "-c", "import torch; print(torch.__version__)"],
@@ -131,7 +141,7 @@ class ComfyController:
                 return 503, {"error": f"Could not verify the linked ComfyUI Python runtime: {exc}"}
             if runtime_check.returncode != 0:
                 return 503, {
-                    "error": "The linked Python cannot import PyTorch. Run scripts/link_comfyui.bat and select ComfyUI's working Python interpreter.",
+                    "error": "The linked Python cannot import PyTorch. Run the ComfyUI link helper and select its working Python interpreter.",
                 }
             if not COMFY_DATABASE.is_file():
                 return 503, {"error": "The existing ComfyUI database is missing; refusing to create a new database."}
@@ -158,6 +168,7 @@ class ComfyController:
                     "COMFY_DATABASE_URL": "sqlite:///" + COMFY_DATABASE.as_posix(),
                     "TEMP": str(temp_dir),
                     "TMP": str(temp_dir),
+                    "TMPDIR": str(temp_dir),
                     "PYTHONUTF8": "1",
                     "PYTHONIOENCODING": "utf-8",
                     "PIP_CACHE_DIR": str(cache_dir / "pip"),
@@ -169,7 +180,7 @@ class ComfyController:
                     "CUDA_CACHE_PATH": str(cache_dir / "nv"),
                     "COMFYUI_MANAGER_PATH": str(COMFY_ROOT / "custom_nodes" / "ComfyUI-Manager"),
                 })
-                flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+                launch_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if os.name == "nt" else {"start_new_session": True}
                 self._process = subprocess.Popen(
                     [
                         str(COMFY_PYTHON), str(COMFY_ROOT / "main.py"),
@@ -182,12 +193,12 @@ class ComfyController:
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,
-                    creationflags=flags,
+                    **launch_options,
                 )
                 log.close()
                 self._started_at = time.time()
                 self._last_error = None
-                logging.info("Started verified cu130 ComfyUI PID %s", self._process.pid)
+                logging.info("Started linked ComfyUI PID %s", self._process.pid)
                 return 202, self.status()
             except OSError as exc:
                 self._last_error = str(exc)
@@ -213,15 +224,25 @@ class ComfyController:
         if pid is None:
             return 409, {"error": "Refusing to stop an unrecognized process on the ComfyUI port."}
         try:
-            completed = subprocess.run(
-                ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if completed.returncode != 0:
-                return 500, {"error": completed.stderr.strip() or completed.stdout.strip() or "Could not stop ComfyUI."}
+            if os.name == "nt":
+                completed = subprocess.run(
+                    ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if completed.returncode != 0:
+                    return 500, {"error": completed.stderr.strip() or completed.stdout.strip() or "Could not stop ComfyUI."}
+            elif managed is not None and managed.poll() is None:
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
+                try:
+                    managed.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    managed.wait(timeout=5)
+            else:
+                return 409, {"error": "ComfyUI is running but was not started by this controller; refusing to stop an unowned process."}
             with self._lock:
                 self._process = None
                 self._last_error = None
@@ -233,6 +254,8 @@ class ComfyController:
 
     @staticmethod
     def _comfy_process_id() -> int | None:
+        if os.name != "nt":
+            return None
         script = r'''
 $port = __PORT__
 $listen = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1

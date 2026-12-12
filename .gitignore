@@ -6,15 +6,19 @@ __pycache__/
 .env.*
 !.env.example
 local.properties
+.android/
 comfyui-control-token.txt
 comfyapp-controller-url.txt
 runtime.local.json
+runtime.*.tmp
 *.keystore
 *.jks
 
 # Android/Gradle outputs and caches
 .gradle/
 .gradle-*/
+.gradle-home/
+.gradle-home-*/
 .java-*/
 .kotlin/
 **/build/

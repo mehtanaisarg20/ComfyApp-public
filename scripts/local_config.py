@@ -7,5 +7,5 @@ CONFIG_FILE = APP_ROOT / "runtime.local.json"
 CONFIG = json.loads(CONFIG_FILE.read_text(encoding="utf-8")) if CONFIG_FILE.is_file() else {}
 
 def configured_path(key, default):
-    path = Path(CONFIG.get(key, default)).expanduser()
+    path = Path(CONFIG.get(key) or default).expanduser()
     return path if path.is_absolute() else (APP_ROOT / path).resolve()

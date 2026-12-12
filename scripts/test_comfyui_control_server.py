@@ -31,10 +31,10 @@ class ControllerStatusTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             link_file = Path(folder) / "controller-url.txt"
             with patch.object(control, "PHONE_LINK_FILE", link_file), patch.object(
-                control, "tailscale_ipv4", return_value="100.75.10.20"
+                control, "tailscale_ipv4", return_value="100.64.0.2"
             ):
                 control.write_phone_link()
-            self.assertEqual("http://100.75.10.20:8768\n", link_file.read_text())
+            self.assertEqual("http://100.64.0.2:8768\n", link_file.read_text())
 
     def test_launcher_explains_missing_tailscale_in_link_file(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -44,6 +44,14 @@ class ControllerStatusTest(unittest.TestCase):
             ):
                 control.write_phone_link()
             self.assertIn("Tailscale is not connected", link_file.read_text())
+
+    def test_tailscale_command_is_resolved_from_path(self):
+        completed = type("Completed", (), {"stdout": "100.64.0.2\n", "returncode": 0})()
+        with patch.dict(control.CONFIG, {"tailscale_exe": "tailscale"}), patch.object(
+            control.shutil, "which", return_value="/usr/bin/tailscale"
+        ), patch.object(control.subprocess, "run", return_value=completed) as run:
+            self.assertEqual("100.64.0.2", control.tailscale_ipv4())
+        self.assertEqual("/usr/bin/tailscale", run.call_args.args[0][0])
 
 
 if __name__ == "__main__":

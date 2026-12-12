@@ -16,10 +16,15 @@ class LocalConfigTest(unittest.TestCase):
         self.assertEqual(local_config.configured_path("missing_test_key", "tmp/test"),
                          local_config.APP_ROOT / "tmp/test")
 
+    def test_empty_local_path_uses_portable_default(self):
+        with patch.dict(local_config.CONFIG, {"empty_test_key": ""}):
+            self.assertEqual(local_config.configured_path("empty_test_key", "build/apks/test.apk"),
+                             local_config.APP_ROOT / "build/apks/test.apk")
+
     def test_sanitized_templates_parse(self):
         template = json.loads((local_config.APP_ROOT / "runtime.example.json").read_text())
         self.assertIn("comfy_root", template)
-        self.assertIn("launcher_python", template)
+        self.assertIn("tailscale_exe", template)
 
 
 if __name__ == "__main__":

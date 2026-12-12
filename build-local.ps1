@@ -13,6 +13,8 @@ $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 Push-Location $root
 try {
+    & (Join-Path $root 'scripts/ensure_debug_keystore.ps1')
+    if (-not $?) { throw 'Local debug keystore setup failed.' }
     & (Join-Path $root 'bootstrap-gradle.ps1')
     & .\gradlew.bat @args
     exit $LASTEXITCODE
