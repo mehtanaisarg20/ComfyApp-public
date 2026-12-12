@@ -10,13 +10,16 @@ build-time connection defaults. Local configuration is deliberately ignored.
 2. Copy `runtime.example.json` to `runtime.local.json`. Set existing ComfyUI,
    Python, JDK 17, Android SDK and APK locations. Relative paths resolve from
    the repository root. Use forward slashes in JSON and properties paths.
-3. Run `powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug`.
+3. On Windows, run `scripts/link_comfyui.bat` and choose the ComfyUI source folder
+   containing `main.py`. It detects a bundled or virtual Python runtime when
+   possible and updates only `runtime.local.json`. Then run
+   `scripts/start_comfyui_control.vbs` to expose the authenticated laptop
+   controller over Tailscale. The generated `comfyapp-controller-url.txt` is
+   the address to enter in the app; the token remains in
+   `comfyui-control-token.txt`.
+4. Run `powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug`.
    The wrapper uses repository-local Gradle cache and temporary directories. The
    build script obtains the pinned Gradle wrapper JAR and verifies its SHA-256.
-4. Run `scripts/start_comfyui_control.vbs` for the optional desktop helpers.
-   They read `runtime.local.json`; the controller token remains in its existing
-   ignored `comfyui-control-token.txt`. This token is never embedded in the APK.
-
 For a generic build without local defaults, use Gradle directly with JDK 17 and
 the Android SDK configured in your environment or ignored `local.properties`.
 The app supports configuring server addresses in Settings. Example Tailscale

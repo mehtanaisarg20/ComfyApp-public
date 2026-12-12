@@ -24,13 +24,12 @@ from local_config import APP_ROOT, CONFIG, configured_path
 
 COMFY_ROOT = configured_path("comfy_root", "../ComfyUI")
 COMFY_PYTHON = configured_path("comfy_python", "../ComfyUI/.venv/Scripts/python.exe")
-COMFY_PYTHON_ENV = COMFY_PYTHON.parent.parent / "pyvenv.cfg"
-COMFY_TORCH_INIT = COMFY_PYTHON.parent.parent / "Lib" / "site-packages" / "torch" / "__init__.py"
 COMFY_USER_DIR = COMFY_ROOT / "user"
 COMFY_DATABASE = COMFY_USER_DIR / "comfyui.db"
 COMFY_BACKUP_DIR = APP_ROOT / "backups" / "cu130-promotion-20260926"
 COMFY_LOG = APP_ROOT / "comfyui-managed.log"
 TOKEN_FILE = APP_ROOT / "comfyui-control-token.txt"
+PHONE_LINK_FILE = APP_ROOT / "comfyapp-controller-url.txt"
 LOG_FILE = APP_ROOT / "comfyui-control.log"
 PORT = 8768
 COMFY_PORT = 8188
@@ -73,6 +72,17 @@ def tailscale_ipv4() -> str:
     return "127.0.0.1"
 
 
+def write_phone_link() -> None:
+    address = tailscale_ipv4()
+    if address == "127.0.0.1":
+        text = "Tailscale is not connected. Sign in to Tailscale, then restart the ComfyApp controller.\n"
+    else:
+        text = f"http://{address}:{PORT}\n"
+    temporary = PHONE_LINK_FILE.with_suffix(".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, PHONE_LINK_FILE)
+
+
 class ComfyController:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -82,6 +92,8 @@ class ComfyController:
 
     def status(self) -> dict[str, object]:
         healthy = comfy_healthy()
+        tailnet_ip = tailscale_ipv4()
+        comfyui_address = f"http://{tailnet_ip}:{COMFY_PORT}" if tailnet_ip != "127.0.0.1" else None
         with self._lock:
             process = self._process
             if process is not None and process.poll() is not None:
@@ -95,6 +107,7 @@ class ComfyController:
                 "comfyui": "running" if healthy else ("starting" if starting else "stopped"),
                 "managed": managed,
                 "port": COMFY_PORT,
+                "comfyui_address": comfyui_address,
                 "message": self._last_error or ("ComfyUI is running." if healthy else "ComfyUI is stopped."),
             }
 
@@ -105,13 +118,20 @@ class ComfyController:
             if self._process is not None and self._process.poll() is None:
                 return 202, self.status()
             if not COMFY_PYTHON.is_file() or not (COMFY_ROOT / "main.py").is_file():
-                return 503, {"error": "Verified cu130 Python or ComfyUI main.py was not found."}
-            if not COMFY_PYTHON_ENV.is_file() or not COMFY_TORCH_INIT.is_file():
+                return 503, {"error": "Linked ComfyUI Python or main.py was not found. Run scripts/link_comfyui.bat on the laptop."}
+            try:
+                runtime_check = subprocess.run(
+                    [str(COMFY_PYTHON), "-c", "import torch; print(torch.__version__)"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return 503, {"error": f"Could not verify the linked ComfyUI Python runtime: {exc}"}
+            if runtime_check.returncode != 0:
                 return 503, {
-                    "error": (
-                        "The cu130 Python environment is incomplete (missing pyvenv.cfg or PyTorch). "
-                        f"Restore the working cu126 launcher with {COMFY_ROOT / 'restore_comfyui_wifi_cu126.bat'}."
-                    )
+                    "error": "The linked Python cannot import PyTorch. Run scripts/link_comfyui.bat and select ComfyUI's working Python interpreter.",
                 }
             if not COMFY_DATABASE.is_file():
                 return 503, {"error": "The existing ComfyUI database is missing; refusing to create a new database."}
@@ -262,6 +282,8 @@ def main() -> None:
         else:
             print(f"[ComfyApp] Control token is stored at {TOKEN_FILE}; it was not changed.")
         return
+
+    write_phone_link()
 
     logging.basicConfig(
         filename=str(LOG_FILE),

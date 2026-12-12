@@ -26,11 +26,17 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.widget.VideoView
 import android.view.WindowManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.webkit.JavascriptInterface
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -118,6 +124,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,6 +147,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -182,6 +191,19 @@ import javax.crypto.spec.SecretKeySpec
 private val GalleryDisplayFont = FontFamily(Font(R.font.dm_sans_variable))
 
 class MainActivity : ComponentActivity() {
+    internal var retainedPoseView: WebView? = null
+    internal var retainedPoseAddress: String? = null
+    internal var retainedPoseReady: Boolean = false
+
+    override fun onDestroy() {
+        retainedPoseView?.let { view ->
+            (view.parent as? android.view.ViewGroup)?.removeView(view)
+            view.destroy()
+        }
+        retainedPoseView = null
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -311,7 +333,15 @@ class ComfyKeepAliveService : Service() {
         } else {
             notificationProgress
         }
-        startForeground(NOTIFICATION_ID, buildNotification())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(),
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
         acquireWakeLock()
         updateNotification()
         when (intent?.action) {
@@ -896,7 +926,7 @@ class ComfyKeepAliveService : Service() {
     }
 }
 
-private enum class Screen { Home, Main, Queue, History, Settings, Result }
+private enum class Screen { Home, Main, Queue, History, Settings, Result, PoseEditor }
 
 /** Model selection is intentionally independent from the task selected in a workspace. */
 internal enum class ModelFamily(val label: String, val detail: String) {
@@ -1030,6 +1060,12 @@ internal enum class WorkflowMode(
         needsPoseImage = false,
         loraCapability = LoraCapability.None
     ),
+    Qwen21SheetDesignerV13("Sheet Designer V1.3", "Qwen Image 2.1 · role-aware character sheet designer", "", 25, 1f, 1f, 1f, false, LoraCapability.None),
+    Qwen21SheetDesignerV12("Sheet Designer V1.2", "Qwen Image 2.1 · legacy reference-plan designer", "", 25, 1f, 1f, 1f, false, LoraCapability.None),
+    Qwen21PoseStudio("3D Pose Studio", "Qwen Image 2.1 · interactive VNCCS mannequin pose", "", 25, 1f, 1f, 1f, false, LoraCapability.None),
+    Qwen21SheetDesignerV13Fast("Sheet Designer V1.3 — Pruna Experimental", "Pruna 8-step · custom multi-image conditioning not quality-benchmarked", "", 8, 1f, 1f, 1f, false, LoraCapability.None),
+    Qwen21SheetDesignerV12Fast("Sheet Designer V1.2 — Pruna Experimental", "Pruna 8-step · custom multi-image conditioning not quality-benchmarked", "", 8, 1f, 1f, 1f, false, LoraCapability.None),
+    Qwen21PoseStudioFast("3D Pose Studio — Pruna Experimental", "Pruna 8-step · pose-LoRA stack not quality-benchmarked", "", 8, 1f, 1f, 1f, false, LoraCapability.None),
     Qwen21StandardPoseTransfer(
         label = "Pose Transfer",
         description = "Qwen Image 2.1 standard pose transfer",
@@ -1130,7 +1166,9 @@ internal fun WorkflowMode.isQwen21Fast(): Boolean = this in setOf(
     WorkflowMode.Qwen21CreateFast, WorkflowMode.Qwen21EditFast, WorkflowMode.Qwen21PoseFast,
     WorkflowMode.Qwen21MultiReferenceFast, WorkflowMode.Qwen21CharacterSheetFast,
     WorkflowMode.Qwen21CharacterReplacementFast, WorkflowMode.Qwen21ExpressionFast, WorkflowMode.Qwen21PhysiqueFast,
-    WorkflowMode.Qwen21HumanCreatorFast, WorkflowMode.Qwen21Pruna8StepFast
+    WorkflowMode.Qwen21HumanCreatorFast, WorkflowMode.Qwen21Pruna8StepFast,
+    WorkflowMode.Qwen21SheetDesignerV13Fast, WorkflowMode.Qwen21SheetDesignerV12Fast,
+    WorkflowMode.Qwen21PoseStudioFast
 )
 
 internal fun WorkflowMode.isQwen21Turbo(): Boolean = this == WorkflowMode.Qwen21TurboCreate ||
@@ -1157,6 +1195,12 @@ internal fun WorkflowMode.qwen21TurboBaseMode(): WorkflowMode = when (this) {
 internal fun WorkflowMode.isQwen21Create(): Boolean = this == WorkflowMode.Qwen21StandardCreate ||
     this == WorkflowMode.Qwen21CreateFast || this.isQwen21TurboCreate()
 
+internal fun WorkflowMode.isQwenSheetDesigner(): Boolean =
+    qwen21OriginalMode() == WorkflowMode.Qwen21SheetDesignerV13 ||
+        qwen21OriginalMode() == WorkflowMode.Qwen21SheetDesignerV12
+
+internal fun WorkflowMode.isQwen21PoseStudio(): Boolean = qwen21OriginalMode() == WorkflowMode.Qwen21PoseStudio
+
 internal fun WorkflowMode.qwen21OriginalMode(): WorkflowMode = when (this) {
     WorkflowMode.Qwen21TurboQ8Create -> WorkflowMode.Qwen21TurboCreate
     WorkflowMode.Qwen21TurboQ8Edit -> WorkflowMode.Qwen21TurboEdit
@@ -1171,6 +1215,9 @@ internal fun WorkflowMode.qwen21OriginalMode(): WorkflowMode = when (this) {
     WorkflowMode.Qwen21PhysiqueFast -> WorkflowMode.Qwen21StandardPhysiqueTransfer
     WorkflowMode.Qwen21HumanCreatorFast -> WorkflowMode.Qwen21StandardHumanCreator
     WorkflowMode.Qwen21Pruna8StepFast -> WorkflowMode.Qwen21Pruna8Step
+    WorkflowMode.Qwen21SheetDesignerV13Fast -> WorkflowMode.Qwen21SheetDesignerV13
+    WorkflowMode.Qwen21SheetDesignerV12Fast -> WorkflowMode.Qwen21SheetDesignerV12
+    WorkflowMode.Qwen21PoseStudioFast -> WorkflowMode.Qwen21PoseStudio
     else -> this
 }
 
@@ -1193,10 +1240,13 @@ internal fun WorkflowMode.qwen21FastMode(): WorkflowMode = when (this) {
     WorkflowMode.Qwen21StandardPhysiqueTransfer -> WorkflowMode.Qwen21PhysiqueFast
     WorkflowMode.Qwen21StandardHumanCreator -> WorkflowMode.Qwen21HumanCreatorFast
     WorkflowMode.Qwen21Pruna8Step -> WorkflowMode.Qwen21Pruna8StepFast
+    WorkflowMode.Qwen21SheetDesignerV13 -> WorkflowMode.Qwen21SheetDesignerV13Fast
+    WorkflowMode.Qwen21SheetDesignerV12 -> WorkflowMode.Qwen21SheetDesignerV12Fast
+    WorkflowMode.Qwen21PoseStudio -> WorkflowMode.Qwen21PoseStudioFast
     else -> this
 }
 
-private enum class VideoEngine(val label: String, val detail: String) {
+internal enum class VideoEngine(val label: String, val detail: String) {
     Fast("Fast", "Wan VACE 1.3B - practical, lower likeness fidelity"),
     Quality("Quality", "Wan Animate 14B - expected 15-40 min for 2.75 seconds")
 }
@@ -1229,7 +1279,8 @@ internal fun ModelFamily.defaultWorkflow(): WorkflowMode = when (this) {
 
 internal fun normalizeWorkflowSelection(family: ModelFamily, mode: WorkflowMode): Pair<ModelFamily, WorkflowMode> = when {
     mode.isQwen21Fast() || mode == WorkflowMode.Qwen21Pruna8Step ||
-        mode == WorkflowMode.Qwen21MultiReference || mode == WorkflowMode.Qwen21VideoEdit || mode.isQwen21Turbo() ->
+        mode == WorkflowMode.Qwen21MultiReference || mode == WorkflowMode.Qwen21VideoEdit || mode.isQwen21Turbo() ||
+        mode.isQwenSheetDesigner() || mode.isQwen21PoseStudio() ->
         ModelFamily.QwenImage21 to mode
     else -> family to mode
 }
@@ -1256,6 +1307,8 @@ internal fun WorkflowMode.legacyModelFamily(): ModelFamily = when (this) {
     WorkflowMode.Qwen21TurboQ8Create, WorkflowMode.Qwen21TurboQ8Edit, WorkflowMode.Qwen21TurboQ8MultiReference -> ModelFamily.QwenImage21
     WorkflowMode.Qwen21CreateFast, WorkflowMode.Qwen21EditFast, WorkflowMode.Qwen21PoseFast,
     WorkflowMode.Qwen21CharacterReplacementFast, WorkflowMode.Qwen21MultiReferenceFast, WorkflowMode.Qwen21CharacterSheetFast,
+    WorkflowMode.Qwen21SheetDesignerV13, WorkflowMode.Qwen21SheetDesignerV12, WorkflowMode.Qwen21PoseStudio,
+    WorkflowMode.Qwen21SheetDesignerV13Fast, WorkflowMode.Qwen21SheetDesignerV12Fast, WorkflowMode.Qwen21PoseStudioFast,
     WorkflowMode.Qwen21ExpressionFast, WorkflowMode.Qwen21PhysiqueFast,
     WorkflowMode.Qwen21HumanCreatorFast, WorkflowMode.Qwen21Pruna8StepFast -> ModelFamily.QwenImage21
     else -> ModelFamily.QwenImage21
@@ -1276,6 +1329,8 @@ internal fun ModelFamily.workspaceModes(): List<WorkflowMode> = when (this) {
         WorkflowMode.Qwen21CharacterReplacementFast,
         WorkflowMode.Qwen21MultiReference, WorkflowMode.Qwen21MultiReferenceFast,
         WorkflowMode.Qwen21StandardCharacterSheet, WorkflowMode.Qwen21CharacterSheetFast,
+        WorkflowMode.Qwen21SheetDesignerV13, WorkflowMode.Qwen21SheetDesignerV12, WorkflowMode.Qwen21PoseStudio,
+        WorkflowMode.Qwen21SheetDesignerV13Fast, WorkflowMode.Qwen21SheetDesignerV12Fast, WorkflowMode.Qwen21PoseStudioFast,
         WorkflowMode.Qwen21StandardExpressionTransfer, WorkflowMode.Qwen21ExpressionFast,
         WorkflowMode.Qwen21StandardPhysiqueTransfer, WorkflowMode.Qwen21PhysiqueFast,
         WorkflowMode.Qwen21StandardHumanCreator, WorkflowMode.Qwen21HumanCreatorFast,
@@ -1292,6 +1347,12 @@ internal fun ModelFamily.workflowLabel(mode: WorkflowMode): String = if (this ==
     WorkflowMode.Qwen21StandardPoseTransfer -> "Pose — Standard"
     WorkflowMode.Qwen21MultiReference -> "Multi-reference — Standard"
     WorkflowMode.Qwen21StandardCharacterSheet -> "Character Sheet — Standard"
+    WorkflowMode.Qwen21SheetDesignerV13 -> "Sheet Designer — V1.3"
+    WorkflowMode.Qwen21SheetDesignerV12 -> "Sheet Designer — V1.2"
+    WorkflowMode.Qwen21PoseStudio -> "3D Pose Studio"
+    WorkflowMode.Qwen21SheetDesignerV13Fast -> "Sheet Designer V1.3 — Pruna Experimental"
+    WorkflowMode.Qwen21SheetDesignerV12Fast -> "Sheet Designer V1.2 — Pruna Experimental"
+    WorkflowMode.Qwen21PoseStudioFast -> "3D Pose Studio — Pruna Experimental"
     WorkflowMode.Qwen21StandardExpressionTransfer -> "Expression — Standard"
     WorkflowMode.Qwen21StandardPhysiqueTransfer -> "Physique — Standard"
     WorkflowMode.Qwen21StandardHumanCreator -> "Human Creator — Standard"
@@ -1323,14 +1384,21 @@ internal fun ModelFamily.workflowDescription(mode: WorkflowMode): String = when 
         WorkflowMode.Qwen21StandardPoseTransfer -> "Pose transfer · standard sampler, no Pruna · Qwen Image 2.1"
         WorkflowMode.Qwen21MultiReference -> "Ordered references · standard sampler, no Pruna · Qwen Image 2.1"
         WorkflowMode.Qwen21StandardCharacterSheet -> "Character angles or poses · standard sampler, no Pruna · Qwen Image 2.1"
+        WorkflowMode.Qwen21SheetDesignerV13 -> "Role-aware character sheet · up to three private reference photos · Qwen Image 2.1"
+        WorkflowMode.Qwen21SheetDesignerV12 -> "Character sheet with legacy native reference encoding · up to three references"
+        WorkflowMode.Qwen21PoseStudio -> "Move a 3D mannequin, then use its pose with a private character reference"
+        WorkflowMode.Qwen21SheetDesignerV13Fast, WorkflowMode.Qwen21SheetDesignerV12Fast ->
+            "Experimental · Pruna 8-step + Kitchen Attention · custom multi-image conditioning; output quality not validated"
+        WorkflowMode.Qwen21PoseStudioFast ->
+            "Experimental · Pruna 8-step + Kitchen Attention · stacked pose LoRA; output quality not validated"
         WorkflowMode.Qwen21StandardExpressionTransfer -> "Expression transfer · standard sampler, no Pruna · Qwen Image 2.1"
         WorkflowMode.Qwen21StandardPhysiqueTransfer -> "Physique transfer · standard sampler, no Pruna · Qwen Image 2.1"
         WorkflowMode.Qwen21StandardHumanCreator -> "Separate reference views · standard sampler, no Pruna · Qwen Image 2.1"
         WorkflowMode.Qwen21Pruna8Step -> "Experimental · Pruna adapter, 8 steps · Qwen Image 2.1"
         WorkflowMode.Qwen21TurboCreate, WorkflowMode.Qwen21TurboEdit ->
-            "Turbo F16 GGUF + BF16 encoder · 8 steps · 6 GB GPUs may offload to system RAM · Qwen Image 2.1"
+            "Turbo F16 GGUF + W4A8 encoder · 8 steps · 6 GB GPUs may offload to system RAM · Qwen Image 2.1"
         WorkflowMode.Qwen21TurboQ8Create, WorkflowMode.Qwen21TurboQ8Edit ->
-            "Turbo Q8 GGUF + BF16 encoder · 8 steps · lower transformer RAM use · Qwen Image 2.1"
+            "Turbo Q8 GGUF + W4A8 encoder · 8 steps · lower transformer RAM use · Qwen Image 2.1"
         WorkflowMode.Qwen21TurboMultiReference ->
             "F16 Turbo GGUF · canvas plus up to 9 role-labeled references · fixed 8 steps · Qwen Image 2.1"
         WorkflowMode.Qwen21TurboQ8MultiReference ->
@@ -1363,7 +1431,7 @@ internal fun recentWorkflowKeysAfterSelection(
     current: List<String>,
     family: ModelFamily,
     mode: WorkflowMode,
-    limit: Int = 4
+    limit: Int = 12
 ): List<String> {
     if (mode !in family.workspaceModes() || limit <= 0) return current.take(limit.coerceAtLeast(0))
     val key = "${family.name}:${mode.name}"
@@ -1465,7 +1533,7 @@ internal fun migrateRemovedQwen2511Selection(prefs: android.content.SharedPrefer
     val validRecent = prefs.getString("recent_workflow_choices", "").orEmpty().split('|')
         .filter(String::isNotBlank)
         .filterNot { it.startsWith("Qwen2511:") }
-        .take(4)
+        .take(12)
     editor.putString("recent_workflow_choices", validRecent.joinToString("|"))
         .putBoolean("removed_qwen2511_migration_v1", true)
         .apply()
@@ -1530,12 +1598,12 @@ internal fun shouldRetainConnectionDuringTransientFailure(previouslyConnected: B
 private const val MAX_GENERATION_WAIT_MS = 2 * 60 * 60 * 1000L
 private const val DEFAULT_LORA_NAME = "The_Body_Version_G_Flux.2.klein.9B.r16_AdamW8Bit_Weighted_woman_000005000.safetensors"
 private const val DEFAULT_LORA_2_NAME = "The_Body_Version_A_Flux2.k.9B_r16_AdamW8Bit_Weighted_768_woman_000005000.safetensors"
-private const val QWEN21_PRUNA_8STEP_LORA = "p_qwen_image_2.1_8step_v0.1_comfyui.safetensors"
-private const val QWEN21_PRUNA_8STEP_SIGMAS = "1, 0.933333333, 0.857142857, 0.769230769, 0.666666667, 0.545454545, 0.4, 0.222222222, 0"
+internal const val QWEN21_PRUNA_8STEP_LORA = "p_qwen_image_2.1_8step_v0.1_comfyui.safetensors"
+internal const val QWEN21_PRUNA_8STEP_SIGMAS = "1, 0.933333333, 0.857142857, 0.769230769, 0.666666667, 0.545454545, 0.4, 0.222222222, 0"
 private const val QWEN21_BODY_SWAP_LORA = "bfs_body_swap_v1.0_qwen_2.1.safetensors"
 internal const val QWEN21_TURBO_GGUF = "qwen-image-2.1-turbo-F16.gguf"
 internal const val QWEN21_TURBO_Q8_GGUF = "qwen-image-2.1-turbo-Q8_0.gguf"
-private const val QWEN21_TURBO_TEXT_ENCODER = "qwen3vl_8b_bf16.safetensors"
+private const val QWEN21_TURBO_TEXT_ENCODER = "qwen3vl_8b_w4a8.safetensors"
 
 internal fun applyQwen21FastAcceleration(graph: JSONObject, alreadyPruna: Boolean): JSONObject {
     val cacheEntry = graph.keys().asSequence().mapNotNull { id ->
@@ -1648,7 +1716,7 @@ internal fun validateQwen21TurboGraph(graph: JSONObject, expectedModelName: Stri
     }
     require(nodes.single { it.optString("class_type") == "CLIPLoader" }.optJSONObject("inputs")
         ?.optString("clip_name") == QWEN21_TURBO_TEXT_ENCODER) {
-        "Invalid Turbo graph: expected the matching Qwen3-VL BF16 text encoder."
+        "Invalid Turbo graph: expected the installed Qwen3-VL W4A8 text encoder."
     }
     require(nodes.none { it.optString("class_type") == "ManualSigmas" || it.optString("class_type") == "SamplerCustom" }) {
         "Turbo GGUF already contains its distilled 8-step weights; do not add Pruna sigmas or a custom sampler."
@@ -1719,6 +1787,15 @@ internal fun applyQwen21OptionalLoras(
     return graph
 }
 
+internal fun validateQwen21OptionalLoraSelection(graph: JSONObject, firstEnabled: Boolean, secondEnabled: Boolean) {
+    listOf("40" to firstEnabled, "41" to secondEnabled).forEach { (id, enabled) ->
+        val node = graph.optJSONObject(id)
+        require(if (enabled) node?.optString("class_type") == "LoraLoaderModelOnly" else node == null) {
+            "Optional LoRA slot ${if (id == "40") 1 else 2} does not match its submitted setting."
+        }
+    }
+}
+
 internal enum class QwenPerformanceProfile(val label: String) {
     Fast("Fast"),
     Balanced("Balanced"),
@@ -1732,11 +1809,21 @@ internal fun QwenPerformanceProfile.displayLabel(family: ModelFamily): String =
         QwenPerformanceProfile.Custom -> "Custom"
     } else label
 
+internal fun QwenPerformanceProfile.displayLabel(family: ModelFamily, mode: WorkflowMode): String =
+    if (family == ModelFamily.QwenImage21 && this == QwenPerformanceProfile.Fast &&
+        (mode.isQwenSheetDesigner() || mode.isQwen21PoseStudio())) "Pruna 8-step" else displayLabel(family)
+
 internal fun ModelFamily.executionSummary(
     mode: WorkflowMode,
     profile: QwenPerformanceProfile,
     selectedSteps: Int
 ): String = when {
+    this == ModelFamily.QwenImage21 && (mode.isQwenSheetDesigner() || mode.isQwen21PoseStudio()) &&
+        (profile == QwenPerformanceProfile.Fast || mode.isQwen21Fast()) ->
+        if (mode.isQwen21PoseStudio())
+            "Experimental · Int8 ConvRot + pose LoRA + Pruna 8-step + Kitchen Attention · fixed 8 steps · output quality not validated"
+        else
+            "Experimental · Int8 ConvRot + Pruna 8-step + Kitchen Attention · fixed 8 steps · custom multi-image quality not validated"
     this == ModelFamily.QwenImage21 && mode == WorkflowMode.Qwen21CharacterReplacementFast ->
         "BFS body-swap LoRA · Pruna 8-step + Kitchen Attention · fixed 8 steps"
     this == ModelFamily.QwenImage21 && mode.isQwen21Turbo() ->
@@ -1753,7 +1840,7 @@ internal fun ModelFamily.executionSummary(
     else -> "${selectedSteps.coerceIn(1, 40)} steps"
 }
 
-private enum class Qwen21CacheMode(val label: String, val device: String, val dtype: String) {
+internal enum class Qwen21CacheMode(val label: String, val device: String, val dtype: String) {
     AutoInt8("Auto / Int8", "auto", "int8"),
     AutoInt4("Auto / Int4", "auto", "int4"),
     CpuInt8("CPU / Int8", "cpu", "int8"),
@@ -1804,7 +1891,8 @@ private data class GenerateResult(
     val promptText: String? = null,
     val workflowLabel: String? = null,
     val modelDetails: String? = null,
-    val comfyPromptId: String? = null
+    val comfyPromptId: String? = null,
+    val generationSnapshot: String? = null
 )
 
 internal data class ComfyStatusTimestamp(val event: String, val timestampMs: Long)
@@ -1884,7 +1972,7 @@ internal fun shouldRetainAcceptedGeneration(promptSubmitted: Boolean, explicitly
 internal fun shouldRetryGenerationRecovery(hasActivePrompt: Boolean, abortRequested: Boolean, failure: Throwable): Boolean =
     hasActivePrompt && !abortRequested && failure is IOException && failure !is ComfyExecutionFailedException
 
-private data class GenerationRequest(
+internal data class GenerationRequest(
     val modelFamily: ModelFamily,
     val workflowMode: WorkflowMode,
     val imagePath: String,
@@ -1922,6 +2010,10 @@ private data class GenerationRequest(
     val humanCreatorName: String = "",
     val qwen21ReferencePaths: List<String> = emptyList(),
     val qwen21ReferenceRoles: List<String> = emptyList(),
+    val sheetDesignerReferencePaths: List<String> = emptyList(),
+    val sheetDesignerReferenceRoles: List<String> = emptyList(),
+    val sheetDesignerState: String = "",
+    val poseStudioState: String = "",
     val qwen21Transparent: Boolean = false,
     val qwen21Aspect: Qwen21Aspect = Qwen21Aspect.Square,
     val videoPath: String? = null,
@@ -1929,8 +2021,131 @@ private data class GenerationRequest(
     val videoTrimStartMs: Long = 0L,
     val videoPreserveAudio: Boolean = true,
     val videoPortrait: Boolean = false,
-    val qwen21VideoPoseGuide: Boolean = false
+    val qwen21VideoPoseGuide: Boolean = false,
+    val maskStrokes: String = ""
 )
+
+internal fun encodeQueuedRequest(request: GenerationRequest): JSONObject = JSONObject().apply {
+    request.javaClass.declaredFields
+        .filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) || it.isSynthetic }
+        .forEach { field ->
+            field.isAccessible = true
+            val value = field.get(request)
+            when (value) {
+                is Enum<*> -> put(field.name, value.name)
+                is List<*> -> put(field.name, JSONArray(value))
+                null -> put(field.name, JSONObject.NULL)
+                else -> put(field.name, value)
+            }
+        }
+}
+
+private inline fun <reified T : Enum<T>> JSONObject.enumValue(key: String, default: T): T =
+    runCatching { enumValueOf<T>(optString(key, default.name)) }.getOrDefault(default)
+
+private fun JSONObject.nullableString(key: String): String? =
+    if (!has(key) || isNull(key)) null else optString(key).takeIf(String::isNotBlank)
+
+private fun JSONObject.stringList(key: String): List<String> {
+    val array = optJSONArray(key) ?: return emptyList()
+    return List(array.length()) { array.optString(it) }
+}
+
+internal fun decodeQueuedRequest(json: JSONObject): GenerationRequest = GenerationRequest(
+    modelFamily = json.enumValue("modelFamily", ModelFamily.Flux2Klein9B),
+    workflowMode = json.enumValue("workflowMode", WorkflowMode.FluxEdit),
+    imagePath = json.optString("imagePath", ""),
+    poseImagePath = json.nullableString("poseImagePath"),
+    prompt = json.optString("prompt", ""),
+    negative = json.optString("negative", ""),
+    steps = json.optInt("steps", 8),
+    cfg = json.optDouble("cfg", 1.0).toFloat(),
+    megapixels = json.optDouble("megapixels", 1.0).toFloat(),
+    denoise = json.optDouble("denoise", 1.0).toFloat(),
+    seed = json.optString("seed", ""),
+    lora1Enabled = json.optBoolean("lora1Enabled", false),
+    selectedLora1 = json.optString("selectedLora1", DEFAULT_LORA_NAME),
+    lora1Strength = json.optDouble("lora1Strength", 0.0).toFloat(),
+    lora2Enabled = json.optBoolean("lora2Enabled", false),
+    selectedLora2 = json.optString("selectedLora2", DEFAULT_LORA_2_NAME),
+    lora2Strength = json.optDouble("lora2Strength", 0.0).toFloat(),
+    qwenPerformanceProfile = json.enumValue("qwenPerformanceProfile", QwenPerformanceProfile.Custom),
+    qwen21CacheMode = json.enumValue("qwen21CacheMode", Qwen21CacheMode.AutoInt8),
+    qwenOptionalExtra1Enabled = json.optBoolean("qwenOptionalExtra1Enabled", false),
+    qwenOptionalSelectedExtra1 = json.optString("qwenOptionalSelectedExtra1", DEFAULT_LORA_NAME),
+    qwenOptionalExtra1Strength = json.optDouble("qwenOptionalExtra1Strength", 0.0).toFloat(),
+    qwenOptionalExtra2Enabled = json.optBoolean("qwenOptionalExtra2Enabled", false),
+    qwenOptionalSelectedExtra2 = json.optString("qwenOptionalSelectedExtra2", DEFAULT_LORA_2_NAME),
+    qwenOptionalExtra2Strength = json.optDouble("qwenOptionalExtra2Strength", 0.0).toFloat(),
+    characterSheetMode = json.enumValue("characterSheetMode", CharacterSheetMode.Angles),
+    characterSheetPanels = json.stringList("characterSheetPanels").ifEmpty { ANGLE_PANELS },
+    characterSheetRenderStrategy = json.enumValue("characterSheetRenderStrategy", CharacterSheetRenderStrategy.Fast),
+    characterSheetPanelSize = json.enumValue("characterSheetPanelSize", CharacterSheetPanelSize.Balanced),
+    poseUseFullReferencePhoto = json.optBoolean("poseUseFullReferencePhoto", false),
+    qwen21PoseSkeletonEnabled = json.optBoolean("qwen21PoseSkeletonEnabled", true),
+    expressionCopyHeadDirection = json.optBoolean("expressionCopyHeadDirection", false),
+    physiqueTransferScope = json.enumValue("physiqueTransferScope", PhysiqueTransferScope.UpperTorso),
+    physiquePromptOverride = json.optString("physiquePromptOverride", ""),
+    humanCreatorName = json.optString("humanCreatorName", ""),
+    qwen21ReferencePaths = json.stringList("qwen21ReferencePaths"),
+    qwen21ReferenceRoles = json.stringList("qwen21ReferenceRoles"),
+    sheetDesignerReferencePaths = json.stringList("sheetDesignerReferencePaths"),
+    sheetDesignerReferenceRoles = json.stringList("sheetDesignerReferenceRoles"),
+    sheetDesignerState = json.optString("sheetDesignerState", ""),
+    poseStudioState = json.optString("poseStudioState", ""),
+    qwen21Transparent = json.optBoolean("qwen21Transparent", false),
+    qwen21Aspect = json.enumValue("qwen21Aspect", Qwen21Aspect.Square),
+    videoPath = json.nullableString("videoPath"),
+    videoEngine = json.enumValue("videoEngine", VideoEngine.Fast),
+    videoTrimStartMs = json.optLong("videoTrimStartMs", 0L),
+    videoPreserveAudio = json.optBoolean("videoPreserveAudio", true),
+    videoPortrait = json.optBoolean("videoPortrait", false),
+    qwen21VideoPoseGuide = json.optBoolean("qwen21VideoPoseGuide", false),
+    maskStrokes = json.optString("maskStrokes", "")
+)
+
+private fun queueDetail(request: GenerationRequest): String =
+    "${request.modelFamily.label} - ${request.modelFamily.workflowLabel(request.workflowMode)}  " +
+        "${request.modelFamily.executionSummary(request.workflowMode, request.qwenPerformanceProfile, request.steps)}  " +
+        "CFG ${"%.1f".format(request.qwenPerformanceProfile.effectiveCfg(request.cfg))}"
+
+private fun persistQueueSnapshot(context: Context, items: List<QueuedGeneration>) {
+    val root = JSONObject().put("version", 1).put("items", JSONArray().apply {
+        items.forEach { item -> put(JSONObject().put("id", item.id).put("request", encodeQueuedRequest(item.request))) }
+    })
+    val target = File(context.filesDir, "queued-generations.json")
+    val temporary = File(context.filesDir, "queued-generations.json.tmp")
+    try {
+        temporary.writeText(root.toString())
+        java.nio.file.Files.move(
+            temporary.toPath(),
+            target.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE
+        )
+    } catch (failure: Exception) {
+        temporary.delete()
+        throw IOException("Could not safely save the waiting queue.", failure)
+    }
+}
+
+private fun restoreQueueSnapshot(context: Context): List<QueuedGeneration> = runCatching {
+    val root = JSONObject(File(context.filesDir, "queued-generations.json").readText())
+    require(root.optInt("version") == 1)
+    val items = root.getJSONArray("items")
+    List(items.length()) { index ->
+        val entry = items.getJSONObject(index)
+        val request = decodeQueuedRequest(entry.getJSONObject("request"))
+        QueuedGeneration(
+            id = entry.getLong("id"),
+            request = request,
+            thumbnail = request.imagePath.takeIf(String::isNotBlank)?.let { decodePreview(File(it)) },
+            secondaryThumbnail = request.poseImagePath?.let { decodePreview(File(it)) },
+            promptPreview = request.prompt.ifBlank { "(No prompt)" },
+            detail = queueDetail(request)
+        )
+    }
+}.getOrDefault(emptyList())
 
 private fun GenerationRequest.resultModelDetails(): String {
     val standardLoras = buildList {
@@ -1976,6 +2191,8 @@ private data class QueuedGeneration(
     val detail: String
 )
 
+internal fun encodeGenerationSnapshot(request: GenerationRequest): String = encodeQueuedRequest(request).toString()
+
 private fun clearActiveGeneration(prefs: android.content.SharedPreferences) {
     prefs.edit()
         .remove("active_prompt_id")
@@ -1990,6 +2207,7 @@ private fun clearActiveGeneration(prefs: android.content.SharedPreferences) {
         .remove("active_workflow_label")
         .remove("active_model_details")
         .remove("active_result_title")
+        .remove("active_generation_snapshot")
         .remove("active_status")
         .remove("active_progress")
         .remove("active_secure_request_id")
@@ -2043,6 +2261,30 @@ internal fun workspaceStateKey(family: ModelFamily, mode: WorkflowMode): String 
 private fun defaultPromptFor(family: ModelFamily, mode: WorkflowMode): String =
     if (family == ModelFamily.QwenImage21 && mode.isQwen21Create()) "" else mode.defaultPrompt
 
+private fun migrateQwenDefaults(prefs: android.content.SharedPreferences) {
+    if (!prefs.getBoolean("qwen21_25step_default_migration", false)) {
+        val editor = prefs.edit()
+        ModelFamily.QwenImage21.workspaceModes().forEach { mode ->
+            if (mode == WorkflowMode.Qwen21Pruna8Step) return@forEach
+            val key = workspaceStateKey(ModelFamily.QwenImage21, mode)
+            editor.putString("${key}_qwen_profile", QwenPerformanceProfile.Custom.name)
+                .putInt("${key}_steps", 25).putFloat("${key}_cfg", 1f)
+        }
+        editor.putBoolean("qwen21_25step_default_migration", true).apply()
+    }
+    if (!prefs.getBoolean("qwen21_custom_25step_repair_v2", false)) {
+        val editor = prefs.edit()
+        ModelFamily.QwenImage21.workspaceModes().forEach { mode ->
+            val key = workspaceStateKey(ModelFamily.QwenImage21, mode)
+            val profile = prefs.getString("${key}_qwen_profile", QwenPerformanceProfile.Custom.name)
+            if (profile == QwenPerformanceProfile.Custom.name && !prefs.getBoolean("${key}_qwen21_steps_user_set", false)) {
+                editor.putInt("${key}_steps", 25).putFloat("${key}_cfg", 1f)
+            }
+        }
+        editor.putBoolean("qwen21_custom_25step_repair_v2", true).apply()
+    }
+}
+
 @Composable
 private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
     val context = LocalContext.current
@@ -2058,61 +2300,16 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             .getOrElse { storedMode.legacyModelFamily() }
         normalizeWorkflowSelection(storedFamily, storedMode)
     }
-    if (prefs.getString("model_family", "") != restoredWorkflowSelection.first.name ||
-        prefs.getString("workflow_mode", "") != restoredWorkflowSelection.second.name
-    ) {
-        prefs.edit().putString("model_family", restoredWorkflowSelection.first.name)
-            .putString("workflow_mode", restoredWorkflowSelection.second.name).apply()
-    }
-    if (!prefs.getBoolean("qwen21_25step_default_migration", false)) {
-        val editor = prefs.edit()
-        ModelFamily.QwenImage21.workspaceModes().forEach { mode ->
-            if (mode == WorkflowMode.Qwen21Pruna8Step) return@forEach
-            val key = workspaceStateKey(ModelFamily.QwenImage21, mode)
-            editor.putString("${key}_qwen_profile", QwenPerformanceProfile.Custom.name)
-                .putInt("${key}_steps", 25)
-                .putFloat("${key}_cfg", 1f)
+    LaunchedEffect(Unit) {
+        if (prefs.getString("model_family", "") != restoredWorkflowSelection.first.name ||
+            prefs.getString("workflow_mode", "") != restoredWorkflowSelection.second.name
+        ) {
+            prefs.edit().putString("model_family", restoredWorkflowSelection.first.name)
+                .putString("workflow_mode", restoredWorkflowSelection.second.name).apply()
         }
-        editor.putBoolean("qwen21_25step_default_migration", true).apply()
     }
-    // Earlier builds could retain the inherited 8-step value while the Qwen 2.1
-    // workspace was marked Custom. Repair only values the user has not edited.
-    if (!prefs.getBoolean("qwen21_custom_25step_repair_v2", false)) {
-        val editor = prefs.edit()
-        ModelFamily.QwenImage21.workspaceModes().forEach { mode ->
-            val key = workspaceStateKey(ModelFamily.QwenImage21, mode)
-            val profile = prefs.getString("${key}_qwen_profile", QwenPerformanceProfile.Custom.name)
-            if (profile == QwenPerformanceProfile.Custom.name && !prefs.getBoolean("${key}_qwen21_steps_user_set", false)) {
-                editor.putInt("${key}_steps", 25).putFloat("${key}_cfg", 1f)
-            }
-        }
-        editor.putBoolean("qwen21_custom_25step_repair_v2", true).apply()
-    }
-    if (!prefs.getBoolean("workflow_prompt_defaults_v2", false)) {
-        val old2511Default = "Change only the text \"OLD TEXT\" to \"NEW TEXT\". Keep the same font style, size, color, position, spacing and background. Do not change anything else."
-        val oldEditDefault = "Photorealistic photo of subject's full body, same face, same skin tone, head to toe, full body in frame, same facial features preserved exactly."
-        val editor = prefs.edit()
-        ModelFamily.entries.forEach { family ->
-            family.workspaceModes().forEach { mode ->
-                val key = workspaceStateKey(family, mode)
-                when (prefs.getString("${key}_prompt", null)) {
-                    old2511Default -> editor.putString("${key}_prompt", WorkflowMode.Qwen21StandardCreate.defaultPrompt)
-                    oldEditDefault -> editor.putString("${key}_prompt", WorkflowMode.QwenEdit.defaultPrompt)
-                }
-            }
-        }
-        editor.putBoolean("workflow_prompt_defaults_v2", true).apply()
-    }
-    if (!prefs.getBoolean("qwen2511_two_lora_slots_v2", false)) {
-        val characterPrefix = WorkflowMode.Qwen21StandardCharacterSheet.name
-        val editor = prefs.edit()
-        if (!prefs.contains("${characterPrefix}_extra1_enabled")) {
-            editor.putBoolean("${characterPrefix}_extra1_enabled", prefs.getBoolean("CharacterSheet_extra_enabled", false))
-                .putString("${characterPrefix}_extra1_lora", prefs.getString("CharacterSheet_extra_lora", DEFAULT_LORA_NAME))
-                .putFloat("${characterPrefix}_extra1_strength", prefs.getFloat("CharacterSheet_extra_strength", 0f))
-        }
-        editor.putBoolean("qwen2511_two_lora_slots_v2", true).apply()
-    }
+    migrateQwenDefaults(prefs)
+    migratePromptAndLoraDefaults(prefs)
     var client by remember {
         mutableStateOf(
             OkHttpClient.Builder()
@@ -2133,8 +2330,9 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             .build()
     }
     val abortFlag = remember { AtomicBoolean(false) }
-    val queueItems = remember { mutableStateListOf<QueuedGeneration>() }
+    val queueItems = remember { mutableStateListOf<QueuedGeneration>().apply { addAll(restoreQueueSnapshot(context)) } }
     var queueDraining by remember { mutableStateOf(false) }
+    var cancellationInFlight by remember { mutableStateOf(false) }
     val savedAddress = prefs.getString("comfy_address", prefs.getString("laptop_ip", DEFAULT_COMFY_ADDRESS))
     val legacyTailscaleAddress = savedAddress == BuildConfig.LEGACY_TAILSCALE_ADDRESS ||
         savedAddress == "http://${BuildConfig.LEGACY_TAILSCALE_ADDRESS}"
@@ -2180,7 +2378,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         screen = when (screen) {
             Screen.Settings -> settingsReturnScreen
             Screen.Result -> resultReturnScreen
-            Screen.Queue, Screen.History, Screen.Home -> Screen.Main
+            Screen.Queue, Screen.History, Screen.Home, Screen.PoseEditor -> Screen.Main
             Screen.Main -> Screen.Main
         }
     }
@@ -2308,6 +2506,34 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             qwen21ReferencePaths.forEach { path -> add(decodePreview(File(path))) }
         }
     }
+    val sheetDesignerReferencePaths = remember {
+        mutableStateListOf<String>().apply { addAll(loadStringList(prefs, "Qwen21SheetDesigner_reference_paths")) }
+    }
+    val sheetDesignerReferenceRoles = remember {
+        mutableStateListOf<String>().apply {
+            val saved = loadStringList(prefs, "Qwen21SheetDesigner_reference_roles")
+            sheetDesignerReferencePaths.indices.forEach { index ->
+                add(saved.getOrNull(index)?.takeIf { role -> SheetDesignerReferenceRole.entries.any { it.id == role } }
+                    ?: SheetDesignerReferenceRole.SameCharacter.id)
+            }
+        }
+    }
+    val sheetDesignerReferencePreviews = remember {
+        mutableStateListOf<Bitmap?>().apply { sheetDesignerReferencePaths.forEach { add(decodePreview(File(it))) } }
+    }
+    val sheetDesignerViews = remember {
+        mutableStateListOf<SheetDesignerView>().apply {
+            val saved = loadStringList(prefs, "Qwen21SheetDesigner_views")
+            val restored = saved.mapNotNull { id -> SheetDesignerView.entries.firstOrNull { it.id == id } }
+            addAll(restored.ifEmpty { listOf(SheetDesignerView.FaceFront, SheetDesignerView.FaceLeft,
+                SheetDesignerView.BodyFront, SheetDesignerView.BodyLeft, SheetDesignerView.BodyBack) })
+        }
+    }
+    var sheetDesignerBodyHeight by remember { mutableIntStateOf(prefs.getInt("Qwen21SheetDesigner_body_height", 1120)) }
+    val poseStudioStateFile = remember { File(context.filesDir, "qwen21_pose_studio_state.json") }
+    var poseStudioState by remember {
+        mutableStateOf(runCatching { poseStudioStateFile.takeIf { it.isFile }?.readText().orEmpty() }.getOrDefault(""))
+    }
     var qwen21ReferenceLoading by remember { mutableStateOf(false) }
     var qwen21Transparent by remember { mutableStateOf(prefs.getBoolean("QwenImage21_transparent", false)) }
     var qwen21Aspect by remember {
@@ -2381,6 +2607,20 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         mutableStateOf<Float?>(prefs.getFloat("active_progress", -1f).takeIf { it >= 0f })
     }
     var error by remember { mutableStateOf<String?>(null) }
+    val sheetDesignerActions = remember {
+        SheetDesignerUiActions(
+            context, prefs, scope, { workflowMode.isQwenSheetDesigner() },
+            sheetDesignerReferencePaths, sheetDesignerReferencePreviews, sheetDesignerReferenceRoles,
+            qwen21ReferencePaths, qwen21ReferencePreviews, qwen21ReferenceRoles, sheetDesignerViews,
+            { qwen21ReferenceLoading = it }, { error = it }, { value ->
+                sheetDesignerBodyHeight = (value.coerceIn(32, 4096) / 32) * 32
+                prefs.edit().putInt("Qwen21SheetDesigner_body_height", sheetDesignerBodyHeight).apply()
+            }
+        )
+    }
+    val poseStudioActions = remember {
+        PoseStudioUiActions(poseStudioStateFile, { poseStudioState = it; error = null; screen = Screen.Main }, { error = it })
+    }
     var result by remember { mutableStateOf<GenerateResult?>(savedHistory.firstOrNull()) }
     val historyItems = remember { mutableStateListOf<GenerateResult>().apply { addAll(savedHistory) } }
 
@@ -2563,6 +2803,17 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         }
         if (workflowMode.needsPoseImage && currentPosePath == null) return null
         if (workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21MultiReference && qwen21ReferencePaths.isEmpty()) return null
+        if (workflowMode.isQwen21PoseStudio() && poseStudioState.isBlank()) {
+            error = "Open the 3D Pose Studio and apply a mannequin pose first."
+            return null
+        }
+        if (workflowMode.isQwenSheetDesigner() && sheetDesignerViews.isEmpty()) {
+            error = "Select at least one character-sheet view."
+            return null
+        }
+        val sheetRoles = sheetDesignerReferenceRoles.mapNotNull { role ->
+            SheetDesignerReferenceRole.entries.firstOrNull { it.id == role }
+        }
         return GenerationRequest(
             modelFamily = modelFamily,
             workflowMode = workflowMode,
@@ -2601,8 +2852,15 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             humanCreatorName = humanCreatorName.trim(),
             qwen21ReferencePaths = qwen21ReferencePaths.toList(),
             qwen21ReferenceRoles = qwen21ReferenceRoles.toList(),
+            sheetDesignerReferencePaths = if (workflowMode.isQwenSheetDesigner()) sheetDesignerReferencePaths.toList() else emptyList(),
+            sheetDesignerReferenceRoles = if (workflowMode.isQwenSheetDesigner()) sheetRoles.map { it.id } else emptyList(),
+            sheetDesignerState = if (workflowMode.isQwenSheetDesigner()) buildSheetDesignerState(
+                sheetDesignerViews.toList(), sheetRoles, sheetDesignerBodyHeight, prompt
+            ) else "",
+            poseStudioState = poseStudioState.takeIf { workflowMode.isQwen21PoseStudio() }.orEmpty(),
             qwen21Transparent = qwen21Transparent,
-            qwen21Aspect = qwen21Aspect
+            qwen21Aspect = qwen21Aspect,
+            maskStrokes = if (supportsTargetMask(modelFamily, workflowMode)) loadTargetMask(prefs, "${workspaceStateKey(modelFamily, workflowMode)}_target_mask", selectedImagePath) else ""
         )
     }
 
@@ -2625,6 +2883,13 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             detail = "${request.modelFamily.label} - ${request.modelFamily.workflowLabel(request.workflowMode)}  ${request.modelFamily.executionSummary(request.workflowMode, request.qwenPerformanceProfile, request.steps)}  CFG ${"%.1f".format(request.qwenPerformanceProfile.effectiveCfg(request.cfg))}"
         )
         queueItems.add(item)
+        try {
+            persistQueueSnapshot(context, queueItems)
+        } catch (failure: IOException) {
+            queueItems.removeAll { it.id == item.id }
+            error = failure.message
+            return false
+        }
         error = null
         if (!generating) {
             progressText = "Added to queue (${queueItems.size})"
@@ -2637,6 +2902,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         // Do not leave the previous result selected while a different request is
         // running (or after it is aborted). It remains available in History.
         if (screen != Screen.Result) result = null
+        error = null
         recoveryRetryAttempt = 0
         if (request.workflowMode == WorkflowMode.VideoPersonReplace) {
             runVideoRequest(request)
@@ -2662,6 +2928,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             .putString("active_prompt_text", request.prompt)
             .putString("active_workflow_label", request.modelFamily.workflowLabel(request.workflowMode))
             .putString("active_model_details", request.resultModelDetails())
+            .putString("active_generation_snapshot", encodeGenerationSnapshot(request))
             .putString("active_result_title", request.historyTitle(historyItems.size + 1))
             .putString("active_status", "Submitting to ComfyUI")
             .putLong("active_generation_started_at_ms", generationStartedAtMs)
@@ -2684,7 +2951,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                 }
             }
             val referenceImageBytes = withContext(Dispatchers.IO) {
-                request.qwen21ReferencePaths.map { path ->
+                (if (request.workflowMode.isQwenSheetDesigner()) request.sheetDesignerReferencePaths else request.qwen21ReferencePaths).map { path ->
                     val file = File(path)
                     if (!file.isFile || file.length() <= 0L) throw IOException("A Qwen 2.1 reference image is no longer available.")
                     file.readBytes()
@@ -2703,6 +2970,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                     .putString("active_prompt_text", request.prompt)
                     .putString("active_workflow_label", request.modelFamily.workflowLabel(request.workflowMode))
                     .putString("active_model_details", request.resultModelDetails())
+                    .putString("active_generation_snapshot", encodeGenerationSnapshot(request))
                     .putString("active_result_title", request.historyTitle(historyItems.size + 1))
                     .putString("active_status", "Queued in ComfyUI")
                     .putLong("active_generation_started_at_ms", generationStartedAtMs)
@@ -2754,8 +3022,11 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                 address = comfyAddress,
                 imageBytes = imageBytes,
                 poseImageBytes = poseImageBytes,
+                maskImageBytes = request.maskStrokes.takeIf { it.isNotBlank() }?.let { mask ->
+                    withContext(Dispatchers.IO) { renderMaskForSecureUpload(requireNotNull(sourceFile), mask) }
+                },
                 referenceImageBytes = referenceImageBytes,
-                qwen21ReferenceRoles = request.qwen21ReferenceRoles,
+                qwen21ReferenceRoles = if (request.workflowMode.isQwenSheetDesigner()) request.sheetDesignerReferenceRoles else request.qwen21ReferenceRoles,
                 qwen21Transparent = request.qwen21Transparent,
                 qwen21Aspect = request.qwen21Aspect,
                 workflowMode = request.workflowMode,
@@ -2800,7 +3071,9 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                 onPromptId = onPromptId,
                 shouldAbort = { abortFlag.get() },
                 onProgress = onGenerationProgress,
-                repeatableResult = true
+                repeatableResult = true,
+                sheetDesignerState = request.sheetDesignerState,
+                poseStudioState = request.poseStudioState
                 ))
             }
             val storedResults = withContext(Dispatchers.IO) {
@@ -2822,6 +3095,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                             promptText = request.prompt,
                             workflowLabel = request.modelFamily.workflowLabel(request.workflowMode),
                             modelDetails = request.resultModelDetails(),
+                            generationSnapshot = encodeGenerationSnapshot(request),
                             comfyPromptId = prefs.getString("active_prompt_id", null)
                                 .takeIf { generatedResults.size == 1 }
                         ),
@@ -2831,6 +3105,9 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             }
             if (screen != Screen.Result) result = storedResults.lastOrNull()
             historyItems.addAll(0, storedResults)
+            if (prefs.contains("active_queue_item_id")) {
+                prefs.edit().putBoolean("active_queue_completed", true).commit()
+            }
             val resultToken = storedResults.lastOrNull()?.secureToken
             val wrappedKey = prefs.getString("active_secure_key", null)
             val requestId = prefs.getString("active_secure_request_id", null)
@@ -2894,6 +3171,11 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                 .commit()
             context.updateComfyProgress(progressText, null)
         } catch (e: Exception) {
+            if (abortFlag.get() && !prefs.getString("active_prompt_id", null).isNullOrBlank()) {
+                pendingRemoteRecovery = true
+                progressText = "Waiting for ComfyUI to confirm cancellation..."
+                return
+            }
             if (shouldRetryGenerationRecovery(
                     hasActivePrompt = !prefs.getString("active_prompt_id", null).isNullOrBlank(),
                     abortRequested = abortFlag.get(),
@@ -2922,6 +3204,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                 .remove("active_workflow_label")
                 .remove("active_model_details")
                 .remove("active_result_title")
+                .remove("active_generation_snapshot")
                 .remove("active_secure_request_id")
                 .remove("active_secure_key")
                 .remove("active_generation_started_at_ms")
@@ -2933,7 +3216,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         } finally {
             if (!pendingRemoteRecovery) {
                 generating = false
-                context.stopComfyKeepAlive()
+                if (queueItems.isEmpty()) context.stopComfyKeepAlive()
             }
         }
     }
@@ -2945,6 +3228,14 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             throw IOException("Choose both a replacement-person image and a source video.")
         }
         context.startComfyKeepAlive("Preparing encrypted video...", 0f)
+        prefs.edit()
+            .putString("active_generation_snapshot", encodeGenerationSnapshot(request))
+            .putString("active_model_family", request.modelFamily.name)
+            .putString("active_workflow_mode", request.workflowMode.name)
+            .putString("active_prompt_text", request.prompt)
+            .putString("active_workflow_label", request.modelFamily.workflowLabel(request.workflowMode))
+            .putString("active_model_details", request.resultModelDetails())
+            .commit()
         generating = true
         abortFlag.set(false)
         error = null
@@ -2965,6 +3256,11 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                     .putString("active_secure_key", TransportKeyProtection.protect(key))
                     .putString("active_image_path", request.imagePath)
                     .putString("active_video_path", request.videoPath)
+                    .putString("active_generation_snapshot", encodeGenerationSnapshot(request))
+                    .putString("active_model_family", request.modelFamily.name)
+                    .putString("active_prompt_text", request.prompt)
+                    .putString("active_workflow_label", request.modelFamily.workflowLabel(request.workflowMode))
+                    .putString("active_model_details", request.resultModelDetails())
                     .putString("active_media_type", "video")
                     .putLong("active_video_trim_start_ms", request.videoTrimStartMs)
                     .putString("active_workflow_mode", request.workflowMode.name)
@@ -2994,6 +3290,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                         promptText = request.prompt,
                         workflowLabel = request.modelFamily.workflowLabel(request.workflowMode),
                         modelDetails = "${request.modelFamily.label} · ${request.videoEngine.label} · ${request.videoTrimStartMs} ms trim",
+                        generationSnapshot = encodeGenerationSnapshot(request),
                         comfyPromptId = prefs.getString("active_prompt_id", null)
                     ),
                     referenceBytes
@@ -3039,25 +3336,9 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         comparisonImagePath: String?,
         startedAtMs: Long?
     ) {
-        val sourceFile = File(imagePath)
-        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
-            transportKey.fill(0)
-            pendingRemoteRecovery = false
-            prefs.edit()
-                .remove("active_prompt_id")
-                .remove("active_image_path")
-                .remove("active_secure_request_id")
-                .remove("active_secure_key")
-                .remove("active_generation_started_at_ms")
-                .remove("active_status")
-                .commit()
-            error = "Previous image is gone. Start a new generation."
-            return
-        }
+        val sourceFile = imagePath.takeIf(String::isNotBlank)?.let(::File)
         context.startComfyKeepAlive("Recovering ComfyUI job...", null)
-        result = null
         generating = true
-        screen = Screen.Queue
         error = null
         progressText = "Recovering ComfyUI job..."
         progressValue = null
@@ -3067,7 +3348,8 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                     ?.let(::File)
                     ?.takeIf { it.exists() && it.length() > 0L }
                     ?.readBytes()
-                    ?: sourceFile.readBytes()
+                    ?: sourceFile?.takeIf { it.isFile && it.length() > 0L }?.readBytes()
+                    ?: ByteArray(0)
             }
             val recovered = ComfyApi.recoverResult(
                 client = client,
@@ -3095,9 +3377,10 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                         promptText = prefs.getString("active_prompt_text", null),
                         workflowLabel = prefs.getString("active_workflow_label", null),
                         modelDetails = prefs.getString("active_model_details", null),
+                        generationSnapshot = prefs.getString("active_generation_snapshot", null),
                         comfyPromptId = promptId
                     ),
-                    imageBytes
+                    imageBytes.takeIf { it.isNotEmpty() } ?: recovered.bytes
                 )
             }
             val wrappedKey = prefs.getString("active_secure_key", null)
@@ -3114,6 +3397,12 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             }
             if (screen != Screen.Result) result = storedResult
             historyItems.add(0, storedResult)
+            val recoveredQueueId = prefs.getLong("active_queue_item_id", -1L)
+            if (recoveredQueueId >= 0L) {
+                val remaining = queueItems.filterNot { it.id == recoveredQueueId }
+                persistQueueSnapshot(context, remaining)
+                queueItems.removeAll { it.id == recoveredQueueId }
+            }
             pendingRemoteRecovery = false
             resumeQueuedWork = true
             prefs.edit()
@@ -3132,6 +3421,8 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                 .remove("active_secure_key")
                 .remove("active_generation_started_at_ms")
                 .remove("active_cancel_requested")
+                .remove("active_queue_item_id")
+                .remove("active_queue_completed")
                 .commit()
             progressText = "Complete"
             progressValue = 1f
@@ -3207,21 +3498,61 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         queueDraining = true
         try {
             while (queueItems.isNotEmpty() && !abortFlag.get() && !pendingRemoteRecovery) {
-                val next = queueItems.removeAt(0).request
-                runRequest(next)
-                if (error != null || pendingRemoteRecovery) break
+                val health = ComfyApi.health(client, comfyAddress)
+                if (!health.connected) {
+                    generating = true
+                    progressText = "Waiting for ComfyUI connection; queued jobs are retained."
+                    context.updateComfyProgress(progressText, null)
+                    delay(5_000)
+                    continue
+                }
+                if (abortFlag.get() || pendingRemoteRecovery) break
+                val nextItem = queueItems.firstOrNull() ?: break
+                prefs.edit().putLong("active_queue_item_id", nextItem.id).remove("active_queue_completed").commit()
+                runRequest(nextItem.request)
+                if (pendingRemoteRecovery) break
+                if (abortFlag.get()) {
+                    val remaining = queueItems.filterNot { it.id == nextItem.id }
+                    try {
+                        persistQueueSnapshot(context, remaining)
+                        queueItems.removeAll { it.id == nextItem.id }
+                    } catch (failure: IOException) {
+                        error = failure.message
+                    }
+                    prefs.edit().remove("active_queue_item_id").remove("active_queue_completed").commit()
+                    break
+                }
+                if (error != null) {
+                    prefs.edit().remove("active_queue_item_id").remove("active_queue_completed").commit()
+                    break
+                }
+                val remaining = queueItems.filterNot { it.id == nextItem.id }
+                try {
+                    persistQueueSnapshot(context, remaining)
+                    queueItems.removeAll { it.id == nextItem.id }
+                } catch (failure: IOException) {
+                    error = failure.message
+                    prefs.edit().remove("active_queue_item_id").remove("active_queue_completed").commit()
+                    break
+                }
+                prefs.edit().remove("active_queue_item_id").remove("active_queue_completed").commit()
             }
-            if (showResultWhenDone && screen == Screen.Main && result != null && error == null) {
+            if (showResultWhenDone && queueItems.isEmpty() && !abortFlag.get() && !pendingRemoteRecovery && screen == Screen.Main && result != null && error == null) {
                 resultReturnScreen = Screen.Main
                 screen = Screen.Result
             }
         } finally {
             queueDraining = false
+            if (!pendingRemoteRecovery) {
+                generating = false
+                context.stopComfyKeepAlive()
+            }
         }
     }
 
     fun runQueue() {
-        if (generating || pendingRemoteRecovery || queueItems.isEmpty()) return
+        if (generating || pendingRemoteRecovery || queueDraining || queueItems.isEmpty()) return
+        abortFlag.set(false)
         scope.launch {
             drainQueue(showResultWhenDone = true)
         }
@@ -3235,30 +3566,72 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
     }
 
     suspend fun abortActiveGeneration() {
-        if (!generating && !pendingRemoteRecovery) return
-        val recoveringWithoutRequestCoroutine = pendingRemoteRecovery
+        if (cancellationInFlight || (!generating && !pendingRemoteRecovery)) return
+        cancellationInFlight = true
+        try {
         abortFlag.set(true)
-        pendingRemoteRecovery = false
         recoveryRetryAttempt = 0
-        result = null
         error = null
-        if (recoveringWithoutRequestCoroutine) generating = false
         progressText = "Cancelling generation..."
         progressValue = null
         prefs.edit().putBoolean("active_cancel_requested", true).putString("active_status", progressText).commit()
-        val remoteStopped = ComfyApi.interrupt(client, comfyAddress)
-        if (recoveringWithoutRequestCoroutine) {
-            prefs.edit()
-                .remove("active_prompt_id").remove("active_image_path").remove("active_pose_image_path")
-                .remove("active_workflow_mode").remove("active_model_family").remove("active_prompt_text")
-                .remove("active_workflow_label").remove("active_model_details").remove("active_result_title")
-                .remove("active_status").remove("active_progress").remove("active_secure_request_id")
-                .remove("active_secure_key").remove("active_generation_started_at_ms")
-                .remove("active_cancel_requested").commit()
-            context.stopComfyKeepAlive()
+        while (prefs.getBoolean("active_cancel_requested", false)) {
+            val activePrompt = prefs.getString("active_prompt_id", null)
+            if (activePrompt.isNullOrBlank()) {
+                if (generating) { delay(500); continue }
+                clearActiveGeneration(prefs)
+                val queueId = prefs.getLong("active_queue_item_id", -1L)
+                if (queueId >= 0L) {
+                    val remaining = queueItems.filterNot { it.id == queueId }
+                    runCatching { persistQueueSnapshot(context, remaining) }
+                        .onSuccess { queueItems.removeAll { it.id == queueId } }
+                        .onFailure { error = "Cancelled on ComfyUI, but could not update the saved queue: ${it.message}" }
+                }
+                prefs.edit().remove("active_queue_item_id").remove("active_queue_completed").commit()
+                prefs.edit().remove("active_cancel_requested").commit()
+                break
+            }
+            pendingRemoteRecovery = true
+            try {
+                ComfyApi.cancelSpecificPrompt(client, comfyAddress, activePrompt)
+                if (ComfyApi.promptIsQueued(client, comfyAddress, activePrompt)) {
+                    delay(1500)
+                    continue
+                }
+                val requestId = prefs.getString("active_secure_request_id", null)
+                val wrappedKey = prefs.getString("active_secure_key", null)
+                if (!requestId.isNullOrBlank() && !wrappedKey.isNullOrBlank()) {
+                    val key = TransportKeyProtection.unprotect(wrappedKey)
+                    try { ComfyApi.discardSecureVideoChild(client, comfyAddress, requestId, key) }
+                    finally { key.fill(0) }
+                }
+                clearActiveGeneration(prefs)
+                val queueId = prefs.getLong("active_queue_item_id", -1L)
+                if (queueId >= 0L) {
+                    val remaining = queueItems.filterNot { it.id == queueId }
+                    runCatching { persistQueueSnapshot(context, remaining) }
+                        .onSuccess { queueItems.removeAll { it.id == queueId } }
+                        .onFailure { error = "Cancelled on ComfyUI, but could not update the saved queue: ${it.message}" }
+                }
+                prefs.edit().remove("active_queue_item_id").remove("active_queue_completed").commit()
+                prefs.edit().remove("active_cancel_requested").commit()
+                pendingRemoteRecovery = false
+                generating = false
+                context.stopComfyKeepAlive()
+                break
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                progressText = "Waiting to reconnect and cancel the active job."
+                context.updateComfyProgress(progressText, null)
+                delay(5_000)
+            }
         }
-        progressText = if (remoteStopped) "Generation cancelled" else "Cancel requested; ComfyUI stop was not confirmed."
-        if (!remoteStopped) error = "ComfyUI did not confirm the cancel request. Check the queue before retrying."
+        progressText = "Generation cancelled"
+        resumeQueuedWork = queueItems.isNotEmpty()
+        } finally {
+            cancellationInFlight = false
+        }
     }
 
     LaunchedEffect(comfyAddress) {
@@ -3288,6 +3661,16 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
     }
 
     LaunchedEffect(Unit) {
+        if (prefs.getBoolean("active_queue_completed", false)) {
+            val completedQueueId = prefs.getLong("active_queue_item_id", -1L)
+            if (completedQueueId >= 0L) {
+                val remaining = queueItems.filterNot { it.id == completedQueueId }
+                runCatching { persistQueueSnapshot(context, remaining) }
+                    .onSuccess { queueItems.removeAll { it.id == completedQueueId } }
+                    .onFailure { error = "Finished result is saved, but the queue could not be updated: ${it.message}" }
+            }
+            if (error == null) prefs.edit().remove("active_queue_item_id").remove("active_queue_completed").commit()
+        }
         if (prefs.getBoolean("active_cancel_requested", false)) {
             abortFlag.set(true)
             generating = true
@@ -3304,7 +3687,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         val wrappedTransportKey = prefs.getString("active_secure_key", null)
         val activeImagePath = prefs.getString("active_image_path", null)
         val activePoseImagePath = prefs.getString("active_pose_image_path", null)
-        if (!activePromptId.isNullOrBlank() && !activeRequestId.isNullOrBlank() && !wrappedTransportKey.isNullOrBlank() && !activeImagePath.isNullOrBlank()) {
+        if (!activePromptId.isNullOrBlank() && !activeRequestId.isNullOrBlank() && !wrappedTransportKey.isNullOrBlank() && activeImagePath != null) {
             val transportKey = runCatching { TransportKeyProtection.unprotect(wrappedTransportKey) }.getOrNull()
             if (transportKey?.size == 32) {
                 pendingRemoteRecovery = true
@@ -3316,17 +3699,18 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             progressText = prefs.getString("active_status", "ComfyUI may still be running. Tap Generate only if you want a new run.") ?: ""
             error = "Secure recovery state is incomplete. The existing job cannot be recovered without plaintext fallback."
         }
+        if (!pendingRemoteRecovery && queueItems.isNotEmpty()) resumeQueuedWork = true
     }
 
     LaunchedEffect(connected, pendingRemoteRecovery, comfyAddress, recoveryRetryAttempt) {
-        if (!connected || !pendingRemoteRecovery) return@LaunchedEffect
+        if (!connected || !pendingRemoteRecovery || prefs.getBoolean("active_cancel_requested", false)) return@LaunchedEffect
         val promptId = prefs.getString("active_prompt_id", null)
         val requestId = prefs.getString("active_secure_request_id", null)
         val wrappedKey = prefs.getString("active_secure_key", null)
         val imagePath = prefs.getString("active_image_path", null)
         val posePath = prefs.getString("active_pose_image_path", null)
         val transportKey = wrappedKey?.let { runCatching { TransportKeyProtection.unprotect(it) }.getOrNull() }
-        if (promptId.isNullOrBlank() || requestId.isNullOrBlank() || imagePath.isNullOrBlank() || transportKey?.size != 32) {
+        if (promptId.isNullOrBlank() || requestId.isNullOrBlank() || imagePath == null || transportKey?.size != 32) {
             pendingRemoteRecovery = false
             return@LaunchedEffect
         }
@@ -3338,7 +3722,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             posePath,
             prefs.getLong("active_generation_started_at_ms", 0L).takeIf { it > 0L }
         )
-        if (result != null || error != null) {
+        if (!pendingRemoteRecovery || error != null) {
             pendingRemoteRecovery = false
             recoveryRetryAttempt = 0
         } else if (pendingRemoteRecovery) {
@@ -3354,6 +3738,25 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
         }
     }
 
+    suspend fun adoptControllerAddress(status: ComfyControllerStatus) {
+        val candidate = status.comfyUiAddress ?: return
+        val candidateClient = ComfyApi.clientForAddress(context, client, candidate)
+        val health = ComfyApi.health(candidateClient, candidate)
+        if (!health.connected) {
+            if (status.comfyUi == "running") {
+                controllerStatus = "ComfyUI is running, but its secure connection failed: ${health.message}"
+            }
+            return
+        }
+        comfyAddress = candidate
+        client = candidateClient
+        prefs.edit().putString("comfy_address", candidate).apply()
+        connected = true
+        lastHealthyAt = System.currentTimeMillis()
+        connectionMessage = "Secure ComfyUI connection available."
+        controllerStatus = "Laptop linked: ${ComfyApi.displayAddress(candidate)}"
+    }
+
     val onControllerAction: (String) -> Unit = { action ->
         if (!controllerBusy) {
             controllerBusy = true
@@ -3362,8 +3765,10 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                     var status = withContext(Dispatchers.IO) {
                         ComfyRemoteController.request(controllerClient, controllerAddress, controllerToken, action)
                     }
+                    persistComfyControllerSettings(prefs, controllerAddress, controllerToken)
                     controllerComfyState = status.comfyUi
                     controllerStatus = status.message
+                    if (action != "stop") adoptControllerAddress(status)
                     if (action == "start" || action == "stop") {
                         controllerStatus = if (action == "start") "Starting ComfyUI..." else "Stopping ComfyUI..."
                         val target = if (action == "start") "running" else "stopped"
@@ -3376,6 +3781,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                             }
                             controllerComfyState = status.comfyUi
                             controllerStatus = status.message
+                            adoptControllerAddress(status)
                             reachedTarget = status.comfyUi == target
                         }
                         if (!reachedTarget) {
@@ -3430,6 +3836,12 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             },
             onQueue = { screen = Screen.Queue },
             onHistory = { screen = Screen.History }
+        )
+        Screen.PoseEditor -> PoseStudioEditorScreen(
+            comfyAddress = comfyAddress,
+            poseJson = poseStudioState,
+            onApply = poseStudioActions::apply,
+            onBack = { screen = Screen.Main }
         )
         Screen.Main -> if (workflowMode == WorkflowMode.Qwen21VideoEdit) {
             QwenVideoEditScreen(
@@ -3692,13 +4104,15 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                     val request = currentRequest()
                     if (request == null) {
                         error = "Choose a replacement-person image and a source video."
-                    } else if (generating) {
-                        addCurrentToQueue()
                     } else {
-                        scope.launch { runRequest(request); drainQueue(showResultWhenDone = false) }
+                        if (addCurrentToQueue()) runQueue()
                     }
                 },
-                onAbort = { scope.launch { abortActiveGeneration() } },
+                onAbort = { scope.launch {
+                    try { abortActiveGeneration() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { error = "Cancel failed: ${failure.message ?: "unknown error"}" }
+                } },
                 onBackToImages = {
                     workflowMode = WorkflowMode.FluxEdit
                     prefs.edit().putString("workflow_mode", workflowMode.name).apply()
@@ -3733,6 +4147,11 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             qwen21ReferencePreviews = qwen21ReferencePreviews.toList(),
             qwen21ReferenceRoles = qwen21ReferenceRoles.toList(),
             qwen21ReferenceLoading = qwen21ReferenceLoading,
+            sheetDesignerReferencePreviews = sheetDesignerReferencePreviews.toList(),
+            sheetDesignerReferenceRoles = sheetDesignerReferenceRoles.toList(),
+            sheetDesignerViews = sheetDesignerViews.toList(),
+            sheetDesignerBodyHeight = sheetDesignerBodyHeight,
+            poseStudioReady = poseStudioState.isNotBlank(),
             qwen21Transparent = qwen21Transparent,
             qwen21Aspect = qwen21Aspect,
             prompt = prompt,
@@ -3823,23 +4242,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                         }
                 }
             },
-            onQwen21References = { uris ->
-                if (uris.isEmpty()) return@MainScreen
-                qwen21ReferenceLoading = true
-                scope.launch {
-                    val imported = withContext(Dispatchers.IO) {
-                        uris.take((9 - qwen21ReferencePaths.size).coerceAtLeast(0)).map { uri -> context.importGalleryImage(uri) }
-                    }
-                    imported.forEach { item ->
-                        qwen21ReferencePaths.add(item.file.absolutePath)
-                        qwen21ReferencePreviews.add(item.preview)
-                        qwen21ReferenceRoles.add("Reference ${qwen21ReferenceRoles.size + 1}")
-                    }
-                    prefs.edit().putStringList("QwenImage21_reference_paths", qwen21ReferencePaths)
-                        .putStringList("QwenImage21_reference_roles", qwen21ReferenceRoles).apply()
-                    qwen21ReferenceLoading = false
-                }
-            },
+            onQwen21References = sheetDesignerActions::addReferences,
             onQwen21ReferenceRole = { index, role ->
                 if (index in qwen21ReferenceRoles.indices) qwen21ReferenceRoles[index] = role
                 prefs.edit().putStringList("QwenImage21_reference_roles", qwen21ReferenceRoles).apply()
@@ -3853,6 +4256,11 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                         .putStringList("QwenImage21_reference_roles", qwen21ReferenceRoles).apply()
                 }
             },
+            onSheetDesignerReferenceRole = sheetDesignerActions::setRole,
+            onRemoveSheetDesignerReference = sheetDesignerActions::removeReference,
+            onSheetDesignerView = sheetDesignerActions::setView,
+            onSheetDesignerBodyHeight = sheetDesignerActions::setBodyHeight,
+            onOpenPoseStudio = { json -> if (json == null) { discardRetainedPoseView(context); screen = Screen.PoseEditor } else poseStudioActions.apply(json) },
             onQwen21Transparent = { qwen21Transparent = it; prefs.edit().putBoolean("QwenImage21_transparent", it).apply() },
             onQwen21Aspect = { qwen21Aspect = it; prefs.edit().putString("QwenImage21_aspect", it.name).apply() },
             onPrompt = { prompt = it; prefs.edit().putString("${workspaceStateKey(modelFamily, workflowMode)}_prompt", it).apply() },
@@ -4021,14 +4429,7 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                     addCurrentToQueue()
                     return@MainScreen
                 }
-                scope.launch {
-                    runRequest(request)
-                    drainQueue(showResultWhenDone = false)
-                    if (screen == Screen.Main && result != null && error == null) {
-                        resultReturnScreen = Screen.Main
-                        screen = Screen.Result
-                    }
-                }
+                if (addCurrentToQueue()) runQueue()
             },
             onAddQueue = {
                 addCurrentToQueue()
@@ -4077,7 +4478,12 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             onQwenVideoCancel = { context.startService(Intent(context, ComfyKeepAliveService::class.java).apply { action = ComfyKeepAliveService.ACTION_QWEN_CANCEL }) },
             onGenerate = { screen = Screen.Main },
             onRunQueue = { runQueue() },
-            onRemoveQueued = { id -> queueItems.removeAll { it.id == id } },
+            onRemoveQueued = { id ->
+                val remaining = queueItems.filterNot { it.id == id }
+                runCatching { persistQueueSnapshot(context, remaining) }
+                    .onSuccess { queueItems.removeAll { it.id == id } }
+                    .onFailure { error = it.message ?: "Could not update the saved queue." }
+            },
             onAbort = {
                 scope.launch {
                     runCatching { abortActiveGeneration() }.onFailure { failure ->
@@ -4171,11 +4577,9 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                 val current = result ?: return@ResultScreen
                 scope.launch {
                     val packItems = current.packId?.let { packId -> historyItems.filter { it.packId == packId } }.orEmpty()
-                    val ok = if (packItems.isNotEmpty()) {
-                        context.savePackToGallery(packItems, current.packName ?: "Human Creator")
-                    } else if (current.mediaType == GenerationMediaType.Video) {
-                        current.videoPath?.let { context.saveVideoToGallery(File(it)) } ?: false
-                    } else {
+                    val ok = if (packItems.isNotEmpty()) context.savePackToGallery(packItems, current.packName ?: "Human Creator")
+                    else if (current.mediaType == GenerationMediaType.Video) current.videoPath?.let { context.saveVideoToGallery(File(it)) } ?: false
+                    else {
                         val bytes = if (current.bytes.isNotEmpty()) current.bytes else current.historyResultPath?.let { File(it).readBytes() }
                         bytes?.let { context.saveToGallery(it) } ?: false
                     }
@@ -4272,22 +4676,470 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
             }
         )
     }
-    if (showPoseFastRoleConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showPoseFastRoleConfirmation = false },
-            title = { Text("Confirm saved image roles") },
-            text = { Text("The existing images remain in their current slots. Confirm that image 1 is the action photo and image 2 is the person whose identity and clothing should replace the actor. If not, cancel and select the correct images above.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    poseFastRolesConfirmed = true
-                    showPoseFastRoleConfirmation = false
-                    prefs.edit().putBoolean("qwen21_pose_fast_roles_v1_confirmed", true).apply()
-                }) { Text("Confirm roles") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPoseFastRoleConfirmation = false }) { Text("Review images") }
+    PoseRoleConfirmationDialog(showPoseFastRoleConfirmation,
+        onDismiss = { showPoseFastRoleConfirmation = false },
+        onConfirm = {
+            poseFastRolesConfirmed = true
+            showPoseFastRoleConfirmation = false
+            prefs.edit().putBoolean("qwen21_pose_fast_roles_v1_confirmed", true).apply()
+        })
+}
+
+private fun migratePromptAndLoraDefaults(prefs: android.content.SharedPreferences) {
+    if (!prefs.getBoolean("workflow_prompt_defaults_v2", false)) {
+        val old2511Default = "Change only the text \"OLD TEXT\" to \"NEW TEXT\". Keep the same font style, size, color, position, spacing and background. Do not change anything else."
+        val oldEditDefault = "Photorealistic photo of subject's full body, same face, same skin tone, head to toe, full body in frame, same facial features preserved exactly."
+        val editor = prefs.edit()
+        ModelFamily.entries.forEach { family ->
+            family.workspaceModes().forEach { mode ->
+                val key = workspaceStateKey(family, mode)
+                when (prefs.getString("${key}_prompt", null)) {
+                    old2511Default -> editor.putString("${key}_prompt", WorkflowMode.Qwen21StandardCreate.defaultPrompt)
+                    oldEditDefault -> editor.putString("${key}_prompt", WorkflowMode.QwenEdit.defaultPrompt)
+                }
             }
-        )
+        }
+        editor.putBoolean("workflow_prompt_defaults_v2", true).apply()
+    }
+    if (!prefs.getBoolean("qwen2511_two_lora_slots_v2", false)) {
+        val characterPrefix = WorkflowMode.Qwen21StandardCharacterSheet.name
+        val editor = prefs.edit()
+        if (!prefs.contains("${characterPrefix}_extra1_enabled")) {
+            editor.putBoolean("${characterPrefix}_extra1_enabled", prefs.getBoolean("CharacterSheet_extra_enabled", false))
+                .putString("${characterPrefix}_extra1_lora", prefs.getString("CharacterSheet_extra_lora", DEFAULT_LORA_NAME))
+                .putFloat("${characterPrefix}_extra1_strength", prefs.getFloat("CharacterSheet_extra_strength", 0f))
+        }
+        editor.putBoolean("qwen2511_two_lora_slots_v2", true).apply()
+    }
+}
+
+@Composable
+private fun PoseRoleConfirmationDialog(open: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    if (open) AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Confirm saved image roles") },
+        text = { Text("The existing images remain in their current slots. Confirm that image 1 is the action photo and image 2 is the person whose identity and clothing should replace the actor. If not, cancel and select the correct images above.") },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Confirm roles") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Review images") } }
+    )
+}
+
+private class PoseStudioBridge(
+    private val apply: (String) -> Unit,
+    private val close: () -> Unit,
+    private val status: (String) -> Unit,
+    private val error: (String) -> Unit
+) {
+    private val main = Handler(Looper.getMainLooper())
+    @JavascriptInterface fun applyPose(json: String) { main.post { apply(json) } }
+    @JavascriptInterface fun closeEditor() { main.post(close) }
+    @JavascriptInterface fun reportStatus(message: String) { main.post { status(message) } }
+    @JavascriptInterface fun reportError(message: String) { main.post { error(message) } }
+}
+
+private fun discardRetainedPoseView(context: Context) {
+    val activity = context as? MainActivity ?: return
+    activity.retainedPoseView?.let { view ->
+        (view.parent as? android.view.ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+    activity.retainedPoseView = null
+    activity.retainedPoseReady = false
+}
+
+private fun persistPoseStudioDocument(file: File, json: String): String? = runCatching {
+    val parsed = JSONObject(json)
+    require(parsed.optString("kind") == "vnccs-free-pose") { "Unexpected pose document." }
+    require(json.length <= 12_000_000) { "Pose data is too large." }
+    val temp = File(file.parentFile, "${file.name}.tmp")
+    temp.writeText(json)
+    if (file.exists()) check(file.delete())
+    check(temp.renameTo(file))
+}.exceptionOrNull()?.message
+
+private fun persistSheetViewSelection(
+    views: MutableList<SheetDesignerView>, view: SheetDesignerView, selected: Boolean,
+    prefs: android.content.SharedPreferences
+) {
+    if (selected && view !in views) views.add(view)
+    else if (!selected) views.remove(view)
+    prefs.edit().putStringList("Qwen21SheetDesigner_views", views.map { it.name }).apply()
+}
+
+private class SheetDesignerUiActions(
+    private val context: Context,
+    private val prefs: android.content.SharedPreferences,
+    private val scope: kotlinx.coroutines.CoroutineScope,
+    private val mode: () -> Boolean,
+    private val sheetPaths: MutableList<String>,
+    private val sheetPreviews: MutableList<Bitmap?>,
+    private val sheetRoles: MutableList<String>,
+    private val normalPaths: MutableList<String>,
+    private val normalPreviews: MutableList<Bitmap?>,
+    private val normalRoles: MutableList<String>,
+    private val views: MutableList<SheetDesignerView>,
+    private val onLoading: (Boolean) -> Unit,
+    private val onError: (String) -> Unit,
+    private val onBodyHeight: (Int) -> Unit
+) {
+    fun addReferences(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val designer = mode()
+        val paths = if (designer) sheetPaths else normalPaths
+        val previews = if (designer) sheetPreviews else normalPreviews
+        val roles = if (designer) sheetRoles else normalRoles
+        val max = if (designer) 3 else 9
+        if (paths.size >= max) return
+        onLoading(true)
+        scope.launch {
+            runCatching {
+                val imported = withContext(Dispatchers.IO) {
+                    uris.take((max - paths.size).coerceAtLeast(0)).map { context.importGalleryImage(it) }
+                }
+                imported.forEach { item ->
+                    paths.add(item.file.absolutePath)
+                    previews.add(item.preview)
+                    roles.add(if (designer) SheetDesignerReferenceRole.SameCharacter.id else "Reference ${roles.size + 1}")
+                }
+                prefs.edit()
+                    .putStringList(if (designer) "Qwen21SheetDesigner_reference_paths" else "QwenImage21_reference_paths", paths)
+                    .putStringList(if (designer) "Qwen21SheetDesigner_reference_roles" else "QwenImage21_reference_roles", roles)
+                    .apply()
+            }.onFailure { onError("Could not import reference: ${it.message}") }
+            onLoading(false)
+        }
+    }
+
+    fun setRole(index: Int, role: String) {
+        if (index in sheetRoles.indices) sheetRoles[index] = role
+        prefs.edit().putStringList("Qwen21SheetDesigner_reference_roles", sheetRoles).apply()
+    }
+
+    fun removeReference(index: Int) {
+        if (index !in sheetPaths.indices) return
+        sheetPaths.removeAt(index)
+        sheetPreviews.removeAt(index)
+        sheetRoles.removeAt(index)
+        prefs.edit().putStringList("Qwen21SheetDesigner_reference_paths", sheetPaths)
+            .putStringList("Qwen21SheetDesigner_reference_roles", sheetRoles).apply()
+    }
+
+    fun setView(view: SheetDesignerView, selected: Boolean) = persistSheetViewSelection(views, view, selected, prefs)
+    fun setBodyHeight(value: Int) = onBodyHeight(value)
+}
+
+private class PoseStudioUiActions(
+    private val file: File,
+    private val onSaved: (String) -> Unit,
+    private val onError: (String) -> Unit
+) {
+    fun apply(json: String) {
+        val failure = persistPoseStudioDocument(file, json)
+        if (failure == null) onSaved(json) else onError("Could not save mannequin pose: $failure")
+    }
+}
+
+private fun sameWebOrigin(first: String, second: String): Boolean {
+    val a = Uri.parse(first)
+    val b = Uri.parse(second)
+    return a.scheme.equals(b.scheme, ignoreCase = true) && a.host.equals(b.host, ignoreCase = true) && a.port == b.port
+}
+
+internal fun poseStudioBaseAddress(address: String): String {
+    val raw = address.trim().trimEnd('/')
+    val normalized = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else "http://$raw"
+    val authorityStart = normalized.indexOf("://") + 3
+    if (authorityStart < 3) return normalized
+    val authorityEnd = normalized.indexOfAny(charArrayOf('/', '?', '#'), authorityStart).let { if (it < 0) normalized.length else it }
+    val authority = normalized.substring(authorityStart, authorityEnd)
+    val hasPort = if (authority.startsWith("[")) {
+        val bracket = authority.indexOf(']')
+        bracket >= 0 && authority.getOrNull(bracket + 1) == ':'
+    } else authority.substringAfterLast(':', "").toIntOrNull() != null
+    if (hasPort || authority.isBlank()) return normalized
+    val defaultPortAuthority = if (authority.startsWith("[")) {
+        val bracket = authority.indexOf(']')
+        if (bracket >= 0) authority.substring(0, bracket + 1) + ":8188" + authority.substring(bracket + 1)
+        else "$authority:8188"
+    } else "$authority:8188"
+    return normalized.replaceRange(authorityStart, authorityEnd, defaultPortAuthority)
+}
+
+private fun poseStudioLocalizationScript(poseJson: String): String {
+    val translations = JSONObject().apply {
+        mapOf(
+            "姿势与镜头" to "Pose & Camera", "摆好动作，定好镜头，再生成" to "Set the pose and camera, then generate",
+            "编辑后应用到节点" to "Apply your pose when finished", "撤销 Ctrl+Z" to "Undo Ctrl+Z",
+            "↶ 撤销" to "↶ Undo", "↷" to "↷ Redo", "取消" to "Cancel", "仅应用" to "Apply Pose",
+            "应用并生成" to "Apply & Generate", "一键摆姿" to "Pose Presets", "常用姿势" to "Common Poses",
+            "FISHER小彩蛋" to "Fisher Picks", "我的图库" to "My Library", "清空" to "Clear",
+            "上传姿势参考图" to "Upload Pose Reference", "使用已接人物图" to "Use Character Reference",
+            "姿势识别方式" to "Pose Detection", "DWPose · 默认" to "DWPose · Default",
+            "SDPose · 推荐单人" to "SDPose · Recommended for one person", "检查模型" to "Check Models",
+            "先选择姿势参考图" to "Select a pose reference first", "一键识别并应用" to "Detect Pose & Apply",
+            "识别出的骨骼" to "Detected Skeleton", "下载骨架图" to "Download Skeleton Image",
+            "叠加原图对照" to "Overlay on Original", "修正骨架" to "Adjust Skeleton",
+            "估算身材比例" to "Estimate Body Proportions", "应用到当前人偶" to "Apply to Mannequin",
+            "深度修正" to "Depth Adjustment", "贴合原图" to "Match Original", "估算立体" to "Estimate 3D Depth",
+            "手势" to "Hands", "张开" to "Open", "并拢" to "Together", "握拳" to "Fist",
+            "1 摆姿势" to "1 · Pose", "2 定镜头" to "2 · Camera",
+            "拖关节摆动作，拖空白处换方向观察。观察方向不改变镜头。" to "Drag joints to pose the mannequin. Drag empty space to orbit the view; this does not change the output camera.",
+            "拖关节摆动作，拖空白处换方向观察。观察方向不改变已定好的镜头。" to "Drag joints to pose the mannequin. Drag empty space to orbit; this does not change the output camera.",
+            "拖空白处换方向观察" to "drag empty space to orbit",
+            "观察方向不改变已定好的镜头" to "orbiting does not change the output camera",
+            "橙框 = 最终拍摄范围" to "Orange frame = output area", "回到拍摄视角" to "Reset View",
+            "拖空白处转视角 · 拖关节摆姿 · Shift+拖 移动人物" to "Drag empty space to orbit · drag joints to pose · Shift-drag to move the person",
+            "拖关节摆姿 · Shift+拖动移动人物" to "Drag joints to pose · Shift-drag to move the person",
+            "摆姿势 · 拖关节调整，Shift+拖动移动人物" to "Pose · drag joints to adjust · Shift-drag to move the person",
+            "定镜头 · 拖动转镜头，滚轮调远近" to "Camera · drag to rotate · scroll to zoom",
+            "拖动画面定拍摄角度，滚轮调远近，右键拖动调构图。橙框内是拍摄范围。" to "Drag to set camera angle, scroll to zoom, right-drag to frame. The orange box is the output area.",
+            "拖彩色轴移动当前人物 · 拖空白处观察 · 侧面观察更容易拖动 Z 轴" to "Drag a colored axis to move the person · drag empty space to orbit · side view helps move along Z",
+            "镜头" to "Camera", "关节" to "Joints", "体型" to "Body", "比例" to "Proportions",
+            "拍摄镜头" to "Output Camera", "恢复正面" to "Reset Front View", "立即适配" to "Fit Frame",
+            "自动全身入框" to "Auto-fit Full Body", "骨骼参考" to "Skeleton Guide", "随人偶图输出" to "Include with Mannequin Image",
+            "人物位置与朝向" to "Person Position & Facing", "撑满" to "Fit", "正面" to "Front",
+            "左前" to "Front Left", "左侧" to "Left", "背面" to "Back", "右侧" to "Right", "右前" to "Front Right",
+            "大小" to "Size", "左右" to "Left / Right", "上下" to "Up / Down", "前后（远 ← → 近）" to "Depth (far ← → near)",
+            "拍摄画框" to "Output Frame", "参考图对位" to "Reference Overlay", "不叠加" to "None",
+            "当前人物照片" to "Current Character Photo", "姿势参考图" to "Pose Reference", "自选图片" to "Choose Image",
+            "仅辅助编辑，不进入人偶参考或最终输出。按原比例完整显示。" to "For editing guidance only; not sent as a mannequin reference or included in output. Aspect ratio is preserved.",
+            "编辑器加载失败" to "Pose editor failed to load", "加载失败" to "Loading failed",
+            "正在加载 MakeHuman 人体（约 86MB）…" to "Loading mannequin model (~86 MB)…",
+            "人体数据文件不存在。" to "The mannequin data file is missing.",
+            "人体数据请求失败：" to "Mannequin data request failed: ",
+            "人体数据请求被中断。" to "The mannequin data request was interrupted.",
+            "人体数据读取失败：" to "Could not read mannequin data: ",
+            "请重启 ComfyUI，加载新版插件后重试。" to "Restart ComfyUI to load the updated pose extension, then retry.",
+            "＋ 保存当前人物身材" to "+ Save Current Body Shape", "＋ 保存当前姿势" to "+ Save Current Pose",
+            "＋ 第二个人" to "+ Add Person 2", "人偶图尺寸" to "Mannequin Image Size", "内部姿势参考" to "Internal Pose Reference",
+            "姿势参考尺寸" to "Pose Reference Size", "最终尺寸在节点设置" to "Final size is set in the workflow node",
+            "参考图与提示词" to "Reference & Prompt", "人物图" to "Character Image", "人物照片" to "Person Photo",
+            "人物 1" to "Person 1", "人物 2" to "Person 2", "拍摄画框" to "Output Frame", "输出" to "Output",
+            "人物对应" to "Person Mapping", "人物如何对应？" to "How are people matched?",
+            "一张合照" to "One Group Photo", "两张单人照" to "Two Separate Photos", "交换对应" to "Swap Mapping",
+            "导入骨架文件夹" to "Import Skeleton Folder", "导入骨架图片" to "Import Skeleton Images",
+            "我的身材" to "My Body Shapes", "我的姿势" to "My Poses", "头颈与四肢比例" to "Head, Neck & Limb Proportions",
+            "体型只影响人偶轮廓，外观仍来自人物图。" to "Body shape changes only the mannequin silhouette; final appearance comes from the character image.",
+            "100% 为默认比例，左右对称调整。改动后姿势保持不变，手脚位置会随骨长变化。" to "100% is the default. Changes are mirrored; the pose stays fixed while hands and feet follow limb length.",
+            "点关节圆点选中；手、脚、髋部可直接拖动做 IK，点住不动会出现旋转环。手指关节也可单独选中。" to "Tap a joint to select it. Drag hands, feet, or hips for IK; press and hold for the rotation ring. Finger joints can be selected too.",
+            "复位选中关节" to "Reset Selected Joint", "复制" to "Copy", "重置" to "Reset", "选中关节" to "Selected Joint",
+            "整条" to "Whole Limb", "小臂" to "Forearm", "小腿" to "Lower Leg", "手势" to "Hand Pose",
+            "左手" to "Left Hand", "右手" to "Right Hand", "左腿" to "Left Leg", "右腿" to "Right Leg",
+            "左臂" to "Left Arm", "右臂" to "Right Arm", "左手握紧" to "Left Grip", "右手握紧" to "Right Grip",
+            "正/背面" to "Front / Back", "上身前/后倾" to "Torso Lean", "摆关节" to "Pose Joints",
+            "移动人物 · XYZ" to "Move Person · XYZ", "斜看三轴" to "3D Axis View", "回到拍摄视角" to "Reset Output View",
+            "打开完整工作流" to "Open Full Workflow", "把观察角度用作镜头" to "Use Current View as Camera",
+            "换镜头生成" to "Generate with Camera Change", "只生成正面姿势。需要转镜头时，请打开完整工作流。" to "This workflow outputs front poses only. Open the full workflow to change the camera.",
+            "默认贴合原图中的动作方向。遮挡关节可能识别不准，手指需单独调整。" to "Pose follows the reference direction. Occluded joints may be inaccurate; adjust fingers separately.",
+            "想让骨架更贴合参考图？单人图推荐尝试 SDPose；多人合照请选择 DWPose。" to "For a closer skeleton match, try SDPose for one person or DWPose for group photos.",
+            "选 OpenPose 骨架图（黑底彩色），点缩略图即摆好姿势。也可把图片拖到这里。" to "Choose a colored OpenPose skeleton on a black background, or drag an image here. Tap a thumbnail to apply the pose.",
+            "补充要求（建议英文）" to "Additional direction (English recommended)", "补充要求会在生成时一并使用" to "This direction is included when generating.",
+            "编辑后应用到节点" to "Apply your pose when finished", "调整完成后点「应用并生成」" to "When finished, tap Apply & Generate.",
+            "最终机位 · 人偶示意" to "Output Camera · Mannequin Preview", "正面镜头" to "Front Camera",
+            "贴合原图保留二维动作方向；估算立体根据骨长猜测前后，可再手动翻转。" to "Match Original preserves 2D pose direction; Estimate Depth guesses front/back from limb length and can be flipped manually.",
+            "完整合照一起送入模型。按原图左右指认两个人，姿势和位置由对应人偶决定；可交换对应。模型仍可能出现人物混淆。" to "The full group photo is used. Match people left-to-right as shown; each mannequin controls its pose and position. You can swap matches. The model may still confuse identities.",
+            "仅辅助编辑，不进入人偶参考或最终输出。按原比例完整显示。" to "Editor aid only; not used as a mannequin reference or in the final output. Aspect ratio is preserved.",
+            "下载 SDPose 模型" to "Download SDPose Model", "叠加到拍摄画框" to "Overlay in Output Frame", "透明度" to "Opacity",
+            "选择姿势参考图" to "Select Pose Reference", "先选择姿势参考图" to "Select a pose reference first",
+            "默认" to "Default", "正面" to "Front", "背面" to "Back", "高" to "High", "宽" to "Width"
+        ).forEach { (source, target) -> put(source, target) }
+    }
+    return """
+        (function(){
+          const tr=$translations;
+          document.documentElement.lang='en';
+          const replace=s=>{if(!s)return s;let v=tr[s.trim()];if(v)return s.replace(s.trim(),v);for(const k of Object.keys(tr)){if(s.includes(k))s=s.split(k).join(tr[k]);}return s;};
+          function translate(root){
+            const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n;
+            while(n=w.nextNode()){const x=replace(n.nodeValue);if(x!==n.nodeValue)n.nodeValue=x;}
+            root.querySelectorAll?.('[title],[aria-label],[placeholder]').forEach(e=>['title','aria-label','placeholder'].forEach(a=>{if(e.hasAttribute(a))e.setAttribute(a,replace(e.getAttribute(a)));}));
+          }
+          translate(document);
+            new MutationObserver(ms=>ms.forEach(m=>{if(m.type==='childList')m.addedNodes.forEach(n=>{if(n.nodeType===1)translate(n);else if(n.nodeType===3){const x=replace(n.nodeValue);if(x!==n.nodeValue)n.nodeValue=x;}});else if(m.type==='characterData'){const x=replace(m.target.nodeValue);if(x!==m.target.nodeValue)m.target.nodeValue=x;}})).observe(document.body,{subtree:true,childList:true,characterData:true});
+          const style=document.createElement('style');style.textContent='@media(max-width:760px){html,body{min-width:0!important;width:100%!important;overflow-x:hidden!important}.fp-main{display:flex!important;flex-direction:column!important}.workspace{order:-1!important;width:100%!important;min-height:52vh!important}.fp-stage{height:52vh!important;min-height:340px!important}.fp-left,.right-panel{width:100%!important;max-width:none!important;max-height:none!important}.appbar{height:auto!important;flex-wrap:wrap!important}.header-actions{flex-wrap:wrap!important}}.fp-inset img:not([src]),#angle-preview:not([src]){display:none!important}';document.head.appendChild(style);
+          const status=(s)=>{try{ComfyAppPose.reportStatus(s)}catch(_){}};
+          const fail=(s)=>{try{ComfyAppPose.reportError(replace(s)||'The pose editor could not finish loading. Check the ComfyUI connection and retry.')}catch(_){}};
+          const payload={pose_json:${JSONObject.quote(poseJson)},extra_prompt:'',studio:{camera:false,canGenerate:false,canOpenWorkflow:false}};
+          const originalFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=String(input?.url||input);if(url.includes('/fisher_pose/body_pack'))status('Requesting mannequin asset from ComfyUI…');return originalFetch(input,init).then(response=>{if(url.includes('/fisher_pose/body_pack'))status(response.ok?'Mannequin asset received; preparing 3D model…':'Mannequin asset request failed (HTTP '+response.status+').');return response;},error=>{if(url.includes('/fisher_pose/body_pack'))fail('Could not download mannequin asset: '+(error?.message||error));throw error;});};
+          let poseSent=false, attempts=0;
+          const sendPose=()=>{if(poseSent)return;if(window.freePose){poseSent=true;clearInterval(loadRetry);status('3D editor scripts are ready. Initializing the mannequin…');window.postMessage({type:'fisher-load',payload},location.origin);return;}if(++attempts%20===0)status('Loading 3D editor scripts… '+Math.round(attempts/2)+'s');if(attempts>=240){clearInterval(loadRetry);fail('The Fisher editor scripts did not initialize within two minutes. Check the extension assets in ComfyUI and retry.');}};
+          const loadRetry=setInterval(sendPose,500);
+          window.addEventListener('message',e=>{if(e.source!==window||e.origin!==location.origin)return;const d=e.data||{};if(d.type==='fisher-apply')ComfyAppPose.applyPose(String(d.payload?.pose_json||''));if(d.type==='fisher-close')ComfyAppPose.closeEditor();if(d.type==='fisher-ready')status('3D controls initialized. Loading the mannequin model (~86 MB)…');if(d.type==='fisher-editor-error')fail(String(d.message||'Pose editor initialization failed.'));});
+          const poll=setInterval(()=>{const l=document.querySelector('#loading');if(!l)return;const t=document.querySelector('#loading-text')?.textContent||'';if(l.hidden){clearInterval(poll);status('Pose editor ready. Your pose is stored on this device.');}else if(t.includes('加载失败')){clearInterval(poll);fail(t);}},700);
+          setTimeout(()=>{if(!document.querySelector('#loading')?.hidden){const text=document.querySelector('#loading-text')?.textContent||'';status(text.includes('加载失败')?'Mannequin load failed: '+replace(text):'Mannequin is still initializing. Check that the Fisher mannequin asset is available and use Retry if this does not finish.');}},45000);
+          sendPose();
+        })();
+    """.trimIndent()
+}
+
+@Composable
+private fun InlinePoseStudio(comfyAddress: String, poseJson: String, onApply: (String) -> Unit) {
+    val activity = LocalContext.current as? MainActivity
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var ready by remember { mutableStateOf(activity?.retainedPoseReady == true) }
+    var status by remember { mutableStateOf(if (activity?.retainedPoseReady == true) "Pose editor ready." else "Loading 3D mannequin…") }
+    var retry by remember { mutableIntStateOf(0) }
+    var orbitMode by remember { mutableStateOf(false) }
+    val base = remember(comfyAddress) { poseStudioBaseAddress(comfyAddress) }
+    val origin = remember(base) { Uri.parse(base).let { "${it.scheme}://${it.authority}" } }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("3D pose", fontWeight = FontWeight.SemiBold)
+        Text(status, color = GalleryPalette.Muted, fontSize = 12.sp)
+        key(base, retry) {
+            AndroidView(modifier = Modifier.fillMaxWidth().height(420.dp), factory = { context ->
+                val existing = activity?.retainedPoseView?.takeIf { activity.retainedPoseAddress == base }
+                val view = existing ?: WebView(context)
+                (view.parent as? android.view.ViewGroup)?.removeView(view)
+                view.apply {
+                    webView = this
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            android.view.MotionEvent.ACTION_DOWN -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                        false
+                    }
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    removeJavascriptInterface("ComfyAppPose")
+                    addJavascriptInterface(PoseStudioBridge(onApply, {}, { message ->
+                        status = message
+                        if (message.startsWith("Pose editor ready")) { ready = true; activity?.retainedPoseReady = true }
+                    }, { message -> status = message; ready = false; activity?.retainedPoseReady = false }), "ComfyAppPose")
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            if (!sameWebOrigin(url, origin)) return
+                            view.evaluateJavascript(poseStudioLocalizationScript(poseJson), null)
+                            view.evaluateJavascript("""(function(){let touch=false;const canvas=document.getElementById('viewport-canvas');canvas.addEventListener('pointerdown',e=>{touch=e.pointerType==='touch'},true);canvas.addEventListener('pointerup',()=>{touch=false},true);canvas.addEventListener('pointercancel',()=>{touch=false},true);const timer=setInterval(()=>{const v=window.freePose?.viewer;if(!v||!v._getRaycastableJointMarkers||!v.orbit)return;clearInterval(timer);v.orbit.enableRotate=false;v.orbit.enablePan=false;v.orbit.enableZoom=false;if(v.__comfyTouchTargets)return;v.__comfyTouchTargets=true;const original=v._getRaycastableJointMarkers.bind(v);v._getRaycastableJointMarkers=function(){const markers=original();for(const marker of markers){if(marker.userData.__comfyTouchRaycast)continue;marker.userData.__comfyTouchRaycast=true;const raycast=marker.raycast;marker.raycast=function(ray,hits){if(!touch)return raycast.call(this,ray,hits);const scale=this.scale.clone();try{this.scale.multiplyScalar(2.2);this.updateMatrixWorld(true);return raycast.call(this,ray,hits)}finally{this.scale.copy(scale);this.updateMatrixWorld(true)}}}return markers};},250);setTimeout(()=>clearInterval(timer),120000)})()""", null)
+                            view.evaluateJavascript("""(function(){const s=document.createElement('style');s.textContent='.appbar,.fp-left,.right-panel,.fp-workflow-bar,.fp-inset,.fp-movement-tools,.workspace > :not(.fp-stage){display:none!important}html,body,.fp-main{margin:0!important;padding:0!important;width:100%!important;height:100%!important;min-height:0!important;overflow:hidden!important}.workspace{display:block!important;position:fixed!important;inset:0!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;min-height:0!important;overflow:hidden!important}.fp-stage{display:block!important;position:absolute!important;inset:0!important;margin:0!important;width:100%!important;height:100%!important;min-height:0!important;max-height:none!important;flex:none!important}';document.head.appendChild(s);requestAnimationFrame(()=>window.dispatchEvent(new Event('resize')));setTimeout(()=>window.dispatchEvent(new Event('resize')),1500)})()""", null)
+                        }
+                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !sameWebOrigin(url, origin)
+                        override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                            if (request.isForMainFrame) { status = "Cannot load poser: ${error.description}"; ready = false }
+                        }
+                    }
+                    if (existing == null) {
+                        activity?.retainedPoseView?.destroy()
+                        activity?.retainedPoseView = this
+                        activity?.retainedPoseAddress = base
+                        activity?.retainedPoseReady = false
+                        loadUrl("$base/extensions/ComfyUI-Fisher-Pose/editor/freepose.html?embedded=1&comfyapp=1")
+                    } else {
+                        post { evaluateJavascript("if(window.freePose){const v=freePose.viewer;v.options.enablePoseInteraction=true;v.orbit.enabled=true;v.orbit.enableRotate=false;v.orbit.enablePan=false;v.orbit.enableZoom=false}window.dispatchEvent(new Event('resize'))", null) }
+                    }
+                }
+            }, onRelease = { if (activity == null) it.destroy(); if (webView === it) webView = null })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            if (!orbitMode) Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("Pose joints") }
+            else OutlinedButton(onClick = { orbitMode = false; webView?.evaluateJavascript("if(window.freePose){const v=freePose.viewer;v.options.enablePoseInteraction=true;v.orbit.enabled=true;v.orbit.enableRotate=false;v.orbit.enablePan=false;v.orbit.enableZoom=false}", null) }, modifier = Modifier.weight(1f)) { Text("Pose joints") }
+            if (orbitMode) Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("Rotate view") }
+            else OutlinedButton(onClick = { orbitMode = true; webView?.evaluateJavascript("if(window.freePose){const v=freePose.viewer;v.options.enablePoseInteraction=false;v.orbit.enabled=true;v.orbit.enableRotate=true;v.orbit.enablePan=true;v.orbit.enableZoom=true}", null) }, modifier = Modifier.weight(1f)) { Text("Rotate view") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { webView?.evaluateJavascript("document.getElementById('undo')?.click()", null) }, enabled = ready, modifier = Modifier.weight(1f)) { Text("Undo") }
+            OutlinedButton(onClick = { webView?.evaluateJavascript("document.getElementById('redo')?.click()", null) }, enabled = ready, modifier = Modifier.weight(1f)) { Text("Redo") }
+            OutlinedButton(onClick = { webView?.evaluateJavascript("document.getElementById('snap-view')?.click()", null) }, enabled = ready, modifier = Modifier.weight(1f)) { Text("Front") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { webView?.evaluateJavascript("document.getElementById('apply-editor')?.click()", null) },
+                enabled = ready, modifier = Modifier.weight(1f)) { Text("Save pose") }
+            OutlinedButton(onClick = { activity?.retainedPoseView?.let { (it.parent as? android.view.ViewGroup)?.removeView(it); it.destroy() }; activity?.retainedPoseView = null; activity?.retainedPoseReady = false; ready = false; status = "Loading 3D mannequin…"; retry++ }) { Text("Retry") }
+        }
+    }
+}
+
+@Composable
+private fun PoseStudioEditorScreen(
+    comfyAddress: String,
+    poseJson: String,
+    onApply: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    var pageError by remember { mutableStateOf<String?>(null) }
+    var pageStatus by remember { mutableStateOf("Connecting to ComfyUI pose editor…") }
+    var retryCount by remember { mutableIntStateOf(0) }
+    var poseEditorReady by remember { mutableStateOf(false) }
+    LaunchedEffect(retryCount) {
+        delay(120_000)
+        if (!poseEditorReady && pageError == null) {
+            pageError = "The pose editor did not finish initializing in 2 minutes. Check ComfyUI and the Fisher Pose extension, then tap Retry."
+            pageStatus = ""
+        }
+    }
+    val base = remember(comfyAddress) {
+        poseStudioBaseAddress(comfyAddress)
+    }
+    val origin = remember(base) { Uri.parse(base).let { "${it.scheme}://${it.authority}" } }
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("Back") }
+            Text("3D Pose Studio", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            TextButton(onClick = { pageError = null; poseEditorReady = false; pageStatus = "Retrying pose editor…"; retryCount++ }) { Text("Retry") }
+        }
+        Text(pageError ?: pageStatus, color = if (pageError == null) GalleryPalette.Muted else GalleryPalette.Error,
+            fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
+        Text("Move the mannequin, then tap Apply Pose. The 3D model loads from your ComfyUI server; character photos stay on your device until encrypted generation upload.",
+            color = GalleryPalette.Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+        key(retryCount) { AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                WebView(context).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    addJavascriptInterface(PoseStudioBridge(onApply, onBack,
+                        { message ->
+                            pageStatus = message
+                            pageError = null
+                            if (message.startsWith("Pose editor ready")) poseEditorReady = true
+                        },
+                        { message -> pageError = message; pageStatus = "" }), "ComfyAppPose")
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                            if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                                pageError = "Pose editor script error: ${message.message().take(240)}"
+                                pageStatus = ""
+                            }
+                            return true
+                        }
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            pageStatus = "Page loaded. Loading the 3D mannequin asset (~86 MB)…"
+                            view.evaluateJavascript(poseStudioLocalizationScript(poseJson), null)
+                        }
+
+                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !sameWebOrigin(url, origin)
+
+                        override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                            if (request.isForMainFrame) {
+                                pageError = "Pose editor could not load from ComfyUI: ${error.description}. Check the ComfyUI address and retry."
+                                pageStatus = ""
+                            }
+                        }
+
+                        override fun onReceivedHttpError(view: WebView, request: android.webkit.WebResourceRequest, errorResponse: android.webkit.WebResourceResponse) {
+                            val path = request.url.path.orEmpty()
+                            if (errorResponse.statusCode >= 400 &&
+                                (request.isForMainFrame || path.contains("body_pack") || path.endsWith(".mjs") ||
+                                    path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".wasm") || path.endsWith(".bin"))) {
+                                val resource = request.url.lastPathSegment ?: "editor resource"
+                                pageError = "Pose editor could not load $resource (HTTP ${errorResponse.statusCode}). Check ComfyUI and the Fisher Pose extension."
+                                pageStatus = ""
+                            }
+                        }
+                    }
+                    loadUrl("$base/extensions/ComfyUI-Fisher-Pose/editor/freepose.html?embedded=1&comfyapp=1")
+                }
+            },
+            update = {}
+        ) }
     }
 }
 
@@ -4512,6 +5364,11 @@ private fun MainScreen(
     qwen21ReferencePreviews: List<Bitmap?>,
     qwen21ReferenceRoles: List<String>,
     qwen21ReferenceLoading: Boolean,
+    sheetDesignerReferencePreviews: List<Bitmap?>,
+    sheetDesignerReferenceRoles: List<String>,
+    sheetDesignerViews: List<SheetDesignerView>,
+    sheetDesignerBodyHeight: Int,
+    poseStudioReady: Boolean,
     qwen21Transparent: Boolean,
     qwen21Aspect: Qwen21Aspect,
     prompt: String,
@@ -4551,6 +5408,11 @@ private fun MainScreen(
     onQwen21References: (List<Uri>) -> Unit,
     onQwen21ReferenceRole: (Int, String) -> Unit,
     onRemoveQwen21Reference: (Int) -> Unit,
+    onSheetDesignerReferenceRole: (Int, String) -> Unit,
+    onRemoveSheetDesignerReference: (Int) -> Unit,
+    onSheetDesignerView: (SheetDesignerView, Boolean) -> Unit,
+    onSheetDesignerBodyHeight: (Int) -> Unit,
+    onOpenPoseStudio: (String?) -> Unit,
     onQwen21Transparent: (Boolean) -> Unit,
     onQwen21Aspect: (Qwen21Aspect) -> Unit,
     onCharacterSheetMode: (CharacterSheetMode) -> Unit,
@@ -4605,6 +5467,23 @@ private fun MainScreen(
         onQwen21References(uris)
     }
     val visibleLoraChoices = loraChoices
+    val context = LocalContext.current
+    val maskPrefs = context.getSharedPreferences("comfyapp", Context.MODE_PRIVATE)
+    val favoritesStore = remember { GenerationFavoritesStore(maskPrefs) }
+    var favoritesOpen by remember { mutableStateOf(false) }
+    var favoriteRestoreError by remember { mutableStateOf<String?>(null) }
+    val imagePath = if (imageReady) maskPrefs.getString("${workspaceStateKey(modelFamily, workflowMode)}_image_path", null) else null
+    val targetMask = rememberTargetMaskDraft(maskPrefs, "${workspaceStateKey(modelFamily, workflowMode)}_target_mask", imagePath)
+    TargetMaskDialogHost(targetMask, preview)
+    if (favoritesOpen) GenerationFavoritesSheet(
+        favorites = favoritesStore.items,
+        onDismiss = { favoritesOpen = false },
+        onApply = { favorite ->
+            if (favoritesStore.apply(context, favorite.snapshot)) favoritesOpen = false
+            else favoriteRestoreError = "Could not restore this saved combination."
+        },
+        onDelete = favoritesStore::delete
+    )
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     Box(
@@ -4648,12 +5527,18 @@ private fun MainScreen(
             if (connected && connectionMessage.startsWith("ComfyUI is busy")) {
                 Text(connectionMessage, color = GalleryPalette.Warning, fontSize = 12.sp)
             }
+            OutlinedButton(onClick = { favoritesOpen = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)) {
+                Text("Saved combinations${if (favoritesStore.items.isNotEmpty()) " · ${favoritesStore.items.size}" else ""}")
+            }
+            favoriteRestoreError?.let { Text(it, color = GalleryPalette.Error, fontSize = 12.sp) }
 
         if (!(modelFamily == ModelFamily.QwenImage21 && workflowMode.isQwen21Create())) Row(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ImagePickerTile(
             title = when {
+                workflowMode.isQwenSheetDesigner() -> "Character identity"
+                workflowMode.isQwen21PoseStudio() -> "Character reference"
                 workflowMode == WorkflowMode.Qwen21CharacterReplacementFast -> "1. Source scene"
                 workflowMode == WorkflowMode.Qwen21PoseFast -> "1. Action photo"
                 workflowMode.isQwenStandardHumanCreator() -> "1. Front reference"
@@ -4664,6 +5549,8 @@ private fun MainScreen(
                 else -> "Input image"
             },
             subtitle = when {
+                workflowMode.isQwenSheetDesigner() -> "Person whose appearance the generated views should follow"
+                workflowMode.isQwen21PoseStudio() -> "Image remains private and is uploaded through encrypted transport"
                 workflowMode == WorkflowMode.Qwen21CharacterReplacementFast -> "Pose, expression, framing, lighting and background to preserve"
                 workflowMode == WorkflowMode.Qwen21PoseFast -> "Canvas, pose, and scene to preserve"
                 workflowMode.needsPoseImage || workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21StandardCharacterSheet -> "Identity, pose, and scene"
@@ -4675,6 +5562,7 @@ private fun MainScreen(
                 else -> "Tap to select from Gallery"
             },
             preview = preview,
+            overlayMaskStrokes = if (targetMask.encoded.isNotBlank()) runCatching { decodeMaskStrokes(targetMask.encoded) }.getOrDefault(emptyList()) else emptyList(),
             loading = imageLoading,
             compact = workflowMode.needsPoseImage || workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21StandardCharacterSheet,
             modifier = if (workflowMode.needsPoseImage || workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21StandardCharacterSheet) Modifier.weight(1f) else Modifier.weight(1f),
@@ -4721,6 +5609,25 @@ private fun MainScreen(
             }
         }
 
+        if (supportsTargetMask(modelFamily, workflowMode) && imageReady) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = targetMask::openEditor, modifier = Modifier.weight(1f).height(48.dp), enabled = preview != null) {
+                        Text(if (targetMask.encoded.isNotBlank()) "Edit mask" else "Paint edit area")
+                    }
+                    if (targetMask.encoded.isNotBlank()) {
+                        OutlinedButton(onClick = targetMask::clear, modifier = Modifier.height(48.dp)) { Text("Clear") }
+                    }
+                }
+                Text(
+                    if (targetMask.encoded.isNotBlank()) "Mask ready: only the painted area is regenerated."
+                    else "No mask selected: the workflow edits the full image.",
+                    color = GalleryPalette.Muted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
         if (modelFamily == ModelFamily.QwenImage21) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Canvas", fontWeight = FontWeight.Bold)
@@ -4764,6 +5671,72 @@ private fun MainScreen(
                 OutlinedButton(onClick = { referencePicker.launch("image/*") }, enabled = !qwen21ReferenceLoading && qwen21ReferencePreviews.size < 9, modifier = Modifier.fillMaxWidth()) {
                     Text(if (qwen21ReferenceLoading) "Importing..." else "Add reference images")
                 }
+            }
+        }
+
+        if (workflowMode.isQwenSheetDesigner()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Views to generate", fontWeight = FontWeight.Bold)
+                SheetDesignerView.entries.chunked(2).forEach { rowViews ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        rowViews.forEach { view ->
+                            val selected = view in sheetDesignerViews
+                            val modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            if (selected) Button(onClick = { onSheetDesignerView(view, false) }, modifier = modifier) {
+                                Text(view.label, maxLines = 2)
+                            } else OutlinedButton(onClick = { onSheetDesignerView(view, true) }, modifier = modifier) {
+                                Text(view.label, maxLines = 2)
+                            }
+                        }
+                        if (rowViews.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+                Text("Body height ${sheetDesignerBodyHeight}px", color = GalleryPalette.Muted, fontSize = 13.sp)
+                Slider(
+                    value = sheetDesignerBodyHeight.toFloat(),
+                    onValueChange = { onSheetDesignerBodyHeight(it.toInt()) },
+                    valueRange = 512f..2048f,
+                    steps = 47
+                )
+                Text("Additional references (optional)", fontWeight = FontWeight.SemiBold)
+                sheetDesignerReferencePreviews.forEachIndexed { index, bitmap ->
+                    Card(shape = RoundedCornerShape(8.dp), colors = CardDefaults.cardColors(containerColor = GalleryPalette.SurfaceAlt)) {
+                        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (bitmap != null) Image(bitmap.asImageBitmap(), null, contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp)))
+                            Column(Modifier.weight(1f)) {
+                                Text("Reference ${index + 1}", fontWeight = FontWeight.Medium)
+                                val roles = SheetDesignerReferenceRole.entries
+                                val selectedRole = roles.firstOrNull { it.id == sheetDesignerReferenceRoles.getOrNull(index) }
+                                    ?: SheetDesignerReferenceRole.SameCharacter
+                                TextButton(onClick = {
+                                    onSheetDesignerReferenceRole(index, roles[(roles.indexOf(selectedRole) + 1) % roles.size].id)
+                                }) { Text("Role: ${selectedRole.label} · change") }
+                            }
+                            TextButton(onClick = { onRemoveSheetDesignerReference(index) }) { Text("Remove") }
+                        }
+                    }
+                }
+                OutlinedButton(onClick = { referencePicker.launch("image/*") },
+                    enabled = !qwen21ReferenceLoading && sheetDesignerReferencePreviews.size < 3,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (qwen21ReferenceLoading) "Importing..." else "Add reference")
+                }
+            }
+        }
+
+        if (workflowMode.isQwen21PoseStudio()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val savedPose = remember { runCatching { File(context.filesDir, "qwen21_pose_studio_state.json").readText() }.getOrDefault("") }
+                InlinePoseStudio(comfyAddress, savedPose) { onOpenPoseStudio(it) }
+                OutlinedButton(onClick = { onOpenPoseStudio(null) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Advanced pose controls")
+                }
+                Text(if (poseStudioReady) "Pose saved on this phone · mannequin data only" else
+                    "Set the mannequin pose before generating. Your character photo is not sent to the pose editor.",
+                    color = GalleryPalette.Muted, fontSize = 13.sp)
             }
         }
 
@@ -4814,7 +5787,7 @@ private fun MainScreen(
             OutlinedTextField(
                 value = prompt,
                 onValueChange = onPrompt,
-                label = { Text(if (workflowMode == WorkflowMode.Qwen21CharacterReplacementFast || workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21StandardCharacterSheet || workflowMode.isQwenStandardReferenceTransfer() || workflowMode.isQwenStandardHumanCreator()) "Additional direction" else "Prompt") },
+            label = { Text(if (workflowMode == WorkflowMode.Qwen21CharacterReplacementFast || workflowMode.isQwenSheetDesigner() || workflowMode.isQwen21PoseStudio() || workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21StandardCharacterSheet || workflowMode.isQwenStandardReferenceTransfer() || workflowMode.isQwenStandardHumanCreator()) "Additional direction" else "Prompt") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 152.dp, max = 240.dp),
@@ -4862,9 +5835,15 @@ private fun MainScreen(
                         TextButton(onClick = { onAdvancedOpen(false) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
                     }
                         if (modelFamily == ModelFamily.QwenImage21 && workflowMode.isQwen21Turbo()) {
-                            Text("${if (workflowMode.isQwen21TurboQ8()) "Q8_0" else "F16"} Turbo GGUF · required BF16 encoder · fixed 8 steps · Euler · CFG 1.0", color = GalleryPalette.Muted, fontSize = 13.sp)
+                            Text("${if (workflowMode.isQwen21TurboQ8()) "Q8_0" else "F16"} Turbo GGUF · W4A8 encoder · fixed 8 steps · Euler · CFG 1.0", color = GalleryPalette.Muted, fontSize = 13.sp)
                         } else if (modelFamily == ModelFamily.QwenImage21 && workflowMode.isQwen21Fast()) {
-                            Text("Verified Fast · Pruna 8-step · Kitchen Attention · CFG 1.0", color = GalleryPalette.Muted, fontSize = 13.sp)
+                            Text(
+                                if (workflowMode.isQwenSheetDesigner() || workflowMode.isQwen21PoseStudio())
+                                    "Experimental · Pruna 8-step graph; custom conditioning quality not validated"
+                                else "Verified Pruna 8-step · Kitchen Attention · CFG 1.0",
+                                color = GalleryPalette.Muted,
+                                fontSize = 13.sp
+                            )
                         } else if (modelFamily == ModelFamily.QwenImage21 && workflowMode.qwen21OriginalMode() != WorkflowMode.Qwen21Pruna8Step && !workflowMode.isQwen21Turbo()) {
                         Text("Performance profile", fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -4872,9 +5851,9 @@ private fun MainScreen(
                                 val selected = qwenPerformanceProfile == profile
                                 val buttonModifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 if (selected) Button(onClick = { onQwenPerformanceProfile(profile) }, modifier = buttonModifier) {
-                                    Text(profile.displayLabel(modelFamily), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(profile.displayLabel(modelFamily, workflowMode), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 } else OutlinedButton(onClick = { onQwenPerformanceProfile(profile) }, modifier = buttonModifier) {
-                                    Text(profile.displayLabel(modelFamily), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(profile.displayLabel(modelFamily, workflowMode), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -4968,7 +5947,7 @@ private fun MainScreen(
                             OutlinedTextField(value = negative, onValueChange = onNegative, label = { Text("Negative prompt") }, modifier = Modifier.fillMaxWidth())
                         }
                         if (workflowMode.isQwen21Turbo()) {
-                            Text("Turbo GGUF ${if (workflowMode.isQwen21TurboQ8()) "Q8_0" else "F16"} · required BF16 encoder · fixed 8 steps · Euler · CFG 1.0 · optional Qwen 2.1 style/character LoRAs", color = GalleryPalette.Muted, fontSize = 13.sp)
+                            Text("Turbo GGUF ${if (workflowMode.isQwen21TurboQ8()) "Q8_0" else "F16"} · W4A8 encoder · fixed 8 steps · Euler · CFG 1.0 · optional Qwen 2.1 style/character LoRAs", color = GalleryPalette.Muted, fontSize = 13.sp)
                         } else if (workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21Pruna8Step || workflowMode.isQwen21Fast()) {
                             Text(
                                 if (workflowMode.isQwen21Fast()) "Pruna 8-step · Kitchen Attention · Euler · CFG 1.0 · LoRA strength 1.0"
@@ -5044,7 +6023,8 @@ private fun MainScreen(
                 (!workflowMode.needsPoseImage || poseImageReady) &&
                 (workflowMode != WorkflowMode.Qwen21PoseFast || poseFastRolesConfirmed) &&
                 (!workflowMode.isQwen21MultiReference() || qwen21ReferencePreviews.isNotEmpty()) &&
-                (prompt.isNotBlank() || workflowMode.isQwen21Create() || workflowMode == WorkflowMode.Qwen21CharacterReplacementFast || workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21StandardCharacterSheet || workflowMode.isQwenStandardReferenceTransfer() || workflowMode.isQwenStandardHumanCreator()) &&
+                (prompt.isNotBlank() || workflowMode.isQwen21Create() || workflowMode == WorkflowMode.Qwen21CharacterReplacementFast || workflowMode.isQwenSheetDesigner() || workflowMode.isQwen21PoseStudio() || workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21StandardCharacterSheet || workflowMode.isQwenStandardReferenceTransfer() || workflowMode.isQwenStandardHumanCreator()) &&
+                (!workflowMode.isQwen21PoseStudio() || poseStudioReady) &&
                 !imageLoading && !poseImageLoading
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(onClick = onGenerate, enabled = canGenerate, modifier = Modifier.weight(1.25f).height(52.dp)) {
@@ -5147,15 +6127,19 @@ private fun WorkflowChooserSheet(
             family to family.workflowTasks().filter { family.matchesWorkflowQuery(it, search) }
         }.filter { (_, modes) -> modes.isNotEmpty() }
     }
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = GalleryPalette.Canvas
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
-        Modifier.fillMaxWidth().fillMaxHeight(0.94f).imePadding().padding(horizontal = 18.dp).padding(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Surface(
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.94f).padding(horizontal = 8.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = GalleryPalette.Canvas
         ) {
+            Column(
+                Modifier.fillMaxSize().imePadding().padding(horizontal = 18.dp).padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("WORKFLOW LIBRARY", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = GalleryPalette.Teal)
@@ -5239,6 +6223,7 @@ private fun WorkflowChooserSheet(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -5461,6 +6446,7 @@ private fun ImagePickerTile(
     title: String,
     subtitle: String,
     preview: Bitmap?,
+    overlayMaskStrokes: List<MaskStroke> = emptyList(),
     loading: Boolean,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
@@ -5488,6 +6474,7 @@ private fun ImagePickerTile(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
+                MaskStrokeOverlay(preview, overlayMaskStrokes, Modifier.fillMaxSize())
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -5992,6 +6979,12 @@ private fun LoraSlot(
     }
 }
 
+internal fun filterLoraChoices(choices: List<String>, query: String): List<String> {
+    val normalizedQuery = query.trim()
+    return if (normalizedQuery.isEmpty()) choices
+    else choices.filter { it.contains(normalizedQuery, ignoreCase = true) }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LoraDropdown(
@@ -6000,33 +6993,49 @@ private fun LoraDropdown(
     enabled: Boolean,
     onSelectedLora: (String) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { if (enabled) expanded = !expanded }
+    var pickerOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val filteredChoices = remember(loraChoices, query) { filterLoraChoices(loraChoices, query) }
+
+    OutlinedButton(
+        onClick = { if (enabled) { query = ""; pickerOpen = true } },
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        OutlinedTextField(
-            value = selectedLora,
-            onValueChange = {},
-            readOnly = true,
-            enabled = enabled,
-            label = { Text("LoRA file") },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier
-                .menuAnchor()
-                .fillMaxWidth()
-        )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            loraChoices.forEach { lora ->
-                DropdownMenuItem(
-                    text = { Text(lora) },
-                    onClick = {
-                        onSelectedLora(lora)
-                        expanded = false
+        Text(selectedLora.ifBlank { "Choose LoRA" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+
+    if (pickerOpen) {
+        AlertDialog(
+            onDismissRequest = { pickerOpen = false },
+            title = { Text("Choose LoRA") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Search installed LoRAs") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("${filteredChoices.size} of ${loraChoices.size} LoRAs", color = GalleryPalette.Muted, fontSize = 12.sp)
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(filteredChoices, key = { it }) { lora ->
+                            DropdownMenuItem(
+                                text = { Text(lora, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                onClick = {
+                                    onSelectedLora(lora)
+                                    pickerOpen = false
+                                }
+                            )
+                        }
                     }
-                )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pickerOpen = false }) { Text("Close") }
             }
-        }
+        )
     }
 }
 
@@ -6121,14 +7130,14 @@ private fun SettingsScreen(
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Remote ComfyUI control", fontWeight = FontWeight.Bold, color = GalleryPalette.Ink)
                 Text(
-                    "Start the Wi-Fi ComfyUI launcher on the laptop to keep this controller available. Copy the token from comfyui-control-token.txt in your configured application folder. The controller URL is separate from the ComfyUI address.",
+                    "First time on a laptop: run scripts/link_comfyui.bat and select the ComfyUI folder containing main.py. Then run scripts/start_comfyui_control.vbs. Copy the controller link from comfyapp-controller-url.txt and token from comfyui-control-token.txt in the app folder. Enter them here and tap Link & check; the app verifies and remembers ComfyUI automatically. Start can launch that linked runtime when stopped. Android cannot directly open a Windows .exe.",
                     color = GalleryPalette.Muted,
                     fontSize = 13.sp
                 )
                 OutlinedTextField(
                     value = controllerAddress,
                     onValueChange = onControllerAddress,
-                    label = { Text("Tailscale controller URL") },
+                    label = { Text("Laptop controller link") },
                     placeholder = { Text("http://laptop.tailnet.ts.net:8768") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -6136,7 +7145,7 @@ private fun SettingsScreen(
                 OutlinedTextField(
                     value = controllerToken,
                     onValueChange = onControllerToken,
-                    label = { Text("Laptop controller token") },
+                    label = { Text("Pairing token from laptop") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -6147,7 +7156,7 @@ private fun SettingsScreen(
                         onClick = { onControllerAction("status") },
                         enabled = !controllerBusy,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) { Text("Check") }
+                    ) { Text(if (controllerBusy) "Linking..." else "Link & check") }
                     Button(
                         onClick = { onControllerAction("start") },
                         enabled = !controllerBusy && controllerComfyState != "running",
@@ -6162,7 +7171,7 @@ private fun SettingsScreen(
                 if (controllerBusy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                Text("The token is encrypted in app storage. Save Settings after entering or changing it.", color = GalleryPalette.Muted, fontSize = 12.sp)
+                Text("The token is encrypted in app storage and saved automatically after the laptop controller responds.", color = GalleryPalette.Muted, fontSize = 12.sp)
             }
         }
         Button(
@@ -6240,6 +7249,69 @@ private fun GenerationDetailsDialog(result: GenerateResult, onDismiss: () -> Uni
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GenerationFavoritesSheet(
+    favorites: List<GenerationFavorite>,
+    onDismiss: () -> Unit,
+    onApply: (GenerationFavorite) -> Unit,
+    onDelete: (GenerationFavorite) -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Saved combinations", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Apply a named model, prompt, and LoRA setup. Your image stays in the editor draft.",
+                color = GalleryPalette.Muted, fontSize = 13.sp)
+            if (favorites.isEmpty()) {
+                Text("No saved combinations yet. Save one from a result.", color = GalleryPalette.Muted,
+                    modifier = Modifier.padding(vertical = 18.dp))
+            } else {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(favorites, key = { it.id }) { favorite ->
+                        val request = remember(favorite.snapshot) {
+                            runCatching { decodeQueuedRequest(JSONObject(favorite.snapshot)) }.getOrNull()
+                        }
+                        Card(shape = RoundedCornerShape(8.dp), colors = CardDefaults.cardColors(containerColor = GalleryPalette.SurfaceAlt)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(favorite.name, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                Text(
+                                    request?.let { "${it.modelFamily.label} · ${it.modelFamily.workflowLabel(it.workflowMode)}" }
+                                        ?: "Saved generation setup",
+                                    color = GalleryPalette.Muted, fontSize = 12.sp
+                                )
+                                val activeLoras = request?.let {
+                                    buildList {
+                                        if (it.modelFamily.usesQwenOptionalLoras(it.workflowMode)) {
+                                            if (it.qwenOptionalExtra1Enabled) add(it.qwenOptionalSelectedExtra1)
+                                            if (it.qwenOptionalExtra2Enabled) add(it.qwenOptionalSelectedExtra2)
+                                        } else {
+                                            if (it.lora1Enabled) add(it.selectedLora1)
+                                            if (it.lora2Enabled) add(it.selectedLora2)
+                                        }
+                                    }
+                                }.orEmpty()
+                                if (activeLoras.isNotEmpty()) Text("LoRA: ${activeLoras.joinToString()}", color = GalleryPalette.Muted, fontSize = 12.sp)
+                                Text(favoritePromptSummary(favorite.snapshot), color = GalleryPalette.Muted, fontSize = 12.sp, maxLines = 2)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { onApply(favorite) }, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) { Text("Use") }
+                                    TextButton(onClick = { onDelete(favorite) }, modifier = Modifier.heightIn(min = 44.dp)) { Text("Delete") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun favoritePromptSummary(snapshot: String): String = runCatching {
+    JSONObject(snapshot).optString("prompt").trim().ifBlank { "No prompt" }
+}.getOrDefault("Saved prompt")
+
 @Composable
 private fun ResultScreen(
     result: GenerateResult?,
@@ -6252,10 +7324,40 @@ private fun ResultScreen(
     onGenerate: () -> Unit,
     onQueue: () -> Unit
 ) {
+    val context = LocalContext.current
+    val favoritesStore = remember {
+        GenerationFavoritesStore(context.getSharedPreferences("comfyapp", Context.MODE_PRIVATE))
+    }
     var comparePosition by remember { mutableFloatStateOf(0.5f) }
     var comparing by remember(result?.id) { mutableStateOf(false) }
     var showingDetails by remember(result?.id) { mutableStateOf(false) }
+    var showFavoriteNameDialog by remember(result?.id) { mutableStateOf(false) }
+    var favoriteName by remember(result?.id) { mutableStateOf(result?.workflowLabel.orEmpty()) }
+    var favoriteStatus by remember(result?.id) { mutableStateOf<String?>(null) }
     if (showingDetails) result?.let { GenerationDetailsDialog(it) { showingDetails = false } }
+    if (showFavoriteNameDialog) AlertDialog(
+        onDismissRequest = { showFavoriteNameDialog = false },
+        title = { Text("Save combination") },
+        text = {
+            OutlinedTextField(
+                value = favoriteName,
+                onValueChange = { favoriteName = it.take(48) },
+                label = { Text("Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val snapshot = result?.generationSnapshot
+                favoriteStatus = if (snapshot != null && favoritesStore.save(favoriteName, snapshot)) {
+                    showFavoriteNameDialog = false
+                    "Saved as ${favoriteName.trim()}"
+                } else "Could not save this combination."
+            }, enabled = favoriteName.isNotBlank() && !result?.generationSnapshot.isNullOrBlank()) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { showFavoriteNameDialog = false }) { Text("Cancel") } }
+    )
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -6372,6 +7474,21 @@ private fun ResultScreen(
                     Text("Share", fontSize = 16.sp)
                 }
             }
+            if (result?.generationSnapshot != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        if (!favoritesStore.apply(context, result.generationSnapshot)) {
+                            favoriteStatus = "Could not restore this generation setup."
+                        }
+                    }, modifier = Modifier.weight(1f).height(48.dp)) {
+                        Text("Recreate", fontSize = 15.sp)
+                    }
+                    OutlinedButton(onClick = { showFavoriteNameDialog = true }, modifier = Modifier.weight(1f).height(48.dp)) {
+                        Text("Save combo", fontSize = 15.sp)
+                    }
+                }
+            }
+            favoriteStatus?.let { Text(it, color = GalleryPalette.Muted, fontSize = 12.sp) }
             OutlinedButton(onClick = onAgain, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                 Text("Generate Another", fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
@@ -6929,8 +8046,28 @@ private object TransportKeyProtection {
 private data class ComfyControllerStatus(
     val comfyUi: String,
     val managed: Boolean,
-    val message: String
+    val message: String,
+    val comfyUiAddress: String?
 )
+
+private fun persistComfyControllerSettings(
+    prefs: android.content.SharedPreferences,
+    address: String,
+    token: String
+) {
+    val editor = prefs.edit().putString("comfy_controller_address", address.trim())
+    if (token.isBlank()) {
+        editor.remove("comfy_controller_token")
+    } else {
+        val tokenBytes = token.trim().toByteArray(Charsets.UTF_8)
+        try {
+            editor.putString("comfy_controller_token", TransportKeyProtection.protect(tokenBytes))
+        } finally {
+            tokenBytes.fill(0)
+        }
+    }
+    editor.apply()
+}
 
 private fun loadComfyControllerToken(prefs: android.content.SharedPreferences): String {
     val protected = prefs.getString("comfy_controller_token", null) ?: return ""
@@ -6974,6 +8111,8 @@ private object ComfyRemoteController {
             ComfyControllerStatus(
                 comfyUi = json?.optString("comfyui", "unknown") ?: "unknown",
                 managed = json?.optBoolean("managed", false) ?: false,
+                comfyUiAddress = json?.optString("comfyui_address")
+                    ?.takeIf { it.startsWith("http://") || it.startsWith("https://") },
                 message = json?.optString("message")?.takeIf { it.isNotBlank() }
                     ?: when (json?.optString("comfyui")) {
                         "running" -> "ComfyUI is running."
@@ -7494,6 +8633,7 @@ private object ComfyApi {
         address: String,
         imageBytes: ByteArray,
         poseImageBytes: ByteArray?,
+        maskImageBytes: ByteArray? = null,
         referenceImageBytes: List<ByteArray> = emptyList(),
         qwen21ReferenceRoles: List<String> = emptyList(),
         qwen21Transparent: Boolean = false,
@@ -7544,7 +8684,9 @@ private object ComfyApi {
         requestedPromptId: String? = null,
         onSecurePrepared: ((String, String, ByteArray) -> Unit)? = null,
         repeatableResult: Boolean = false,
-        qwen21VideoPoseGuide: Boolean = false
+        qwen21VideoPoseGuide: Boolean = false,
+        sheetDesignerState: String = "",
+        poseStudioState: String = ""
     ): GenerateResult = withContext(Dispatchers.IO) {
         val startedAtMs = System.currentTimeMillis()
         val blockedReason = blockedPrompt(prompt, customFilterEnabled, customFilterPhrases)
@@ -7613,6 +8755,11 @@ private object ComfyApi {
                 onProgress("Encrypting and uploading pose image...", 0.07f)
                 secureUpload(client, base, secureGeneration, "pose", it)
             }
+            maskImageBytes?.let {
+                require(supportsTargetMask(modelFamily, workflowMode)) { "This workflow does not support selected-area editing." }
+                onProgress("Encrypting selected area...", 0.075f)
+                secureUpload(client, base, secureGeneration, "mask", it)
+            }
             referenceImageBytes.forEachIndexed { index, bytes ->
                 onProgress("Encrypting reference ${index + 1} of ${referenceImageBytes.size}...", 0.08f)
                 secureUpload(client, base, secureGeneration, "reference_${index + 1}", bytes)
@@ -7662,7 +8809,9 @@ private object ComfyApi {
                 expressionCopyHeadDirection = expressionCopyHeadDirection,
                 physiqueTransferScope = physiqueTransferScope,
                 physiquePromptOverride = physiquePromptOverride,
-                qwen21VideoPoseGuide = qwen21VideoPoseGuide
+                qwen21VideoPoseGuide = qwen21VideoPoseGuide,
+                sheetDesignerState = sheetDesignerState,
+                poseStudioState = poseStudioState
             )
             if (qwen21FrameResolution != null) {
                 require(modelFamily == ModelFamily.QwenImage21 &&
@@ -7671,15 +8820,18 @@ private object ComfyApi {
                 workflow.getJSONObject("6").getJSONObject("inputs")
                     .put("resolution", if (qwen21FrameResolution == 0) 0 else qwen21FrameResolution.coerceIn(256, 992))
             }
+            if (maskImageBytes != null) configureMaskedEditGraph(workflow, modelFamily, workflowMode)
             val secureWorkflow = transformWorkflowForSecureTransport(
                 workflow = workflow,
                 requestId = secureGeneration.requestId,
                 imageSlots = buildMap {
                     if (imageBytes.isNotEmpty()) put(SECURE_PRIMARY_PLACEHOLDER, "primary")
                     if (poseImageBytes != null) put(SECURE_POSE_PLACEHOLDER, "pose")
+                    if (maskImageBytes != null) put(SECURE_MASK_PLACEHOLDER, "mask")
                     referenceImageBytes.indices.forEach { put("__comfyapp_secure_reference_${it + 1}__", "reference_${it + 1}") }
                 }
             )
+            if (shouldAbort()) throw IOException("Generation aborted before submission.")
             if (requestedPromptId != null) {
                 onSecurePrepared?.invoke(requestedPromptId, secureGeneration.requestId, secureGeneration.key.copyOf())
                 promptSubmitted = true
@@ -7711,6 +8863,7 @@ private object ComfyApi {
             preserveSecureRequest = false
             throw e
         } catch (e: IOException) {
+            if (promptSubmitted && shouldAbort()) preserveSecureRequest = true
             if (shouldRetainAcceptedGeneration(promptSubmitted, shouldAbort(), e)) {
                 preserveSecureRequest = true
                 throw RemoteGenerationPendingException(
@@ -7751,8 +8904,7 @@ private object ComfyApi {
             val resultBytes = downloadSecureResult(client, base, output.info, secureGeneration, repeatableResult)
             val bitmap = decodePreview(resultBytes)
                 ?: throw IllegalStateException("Could not decode recovered result.")
-            val originalBitmap = decodePreview(imageBytes)
-                ?: throw IllegalStateException("Could not decode original image.")
+            val originalBitmap = decodePreview(imageBytes) ?: bitmap
             val id = System.currentTimeMillis()
             val label = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(id))
             completed = true
@@ -8184,9 +9336,53 @@ private object ComfyApi {
         expressionCopyHeadDirection: Boolean,
         physiqueTransferScope: PhysiqueTransferScope,
         physiquePromptOverride: String,
-        qwen21VideoPoseGuide: Boolean
+        qwen21VideoPoseGuide: Boolean,
+        sheetDesignerState: String,
+        poseStudioState: String
     ): JSONObject {
         if (modelFamily == ModelFamily.QwenImage21) {
+            if (workflowMode.isQwenSheetDesigner()) {
+                require(sheetDesignerState.isNotBlank()) { "Character sheet settings are missing." }
+                val graph = buildQwenSheetDesignerGraph(
+                    stateJson = sheetDesignerState,
+                    referenceCount = qwen21ReferenceNames.size,
+                    seed = seed.toLongOrNull() ?: System.currentTimeMillis(),
+                    unetName = "qwen_image_2.1_int8_convrot.safetensors",
+                    encoderName = "qwen3vl_8b_w4a8.safetensors",
+                    steps = if (workflowMode.isQwen21Fast()) 8 else qwenPerformanceProfile.effectiveSteps(modelFamily, steps),
+                    cfg = qwenPerformanceProfile.effectiveCfg(cfg).toDouble(),
+                    cacheDevice = qwen21CacheMode.device,
+                    cacheDtype = qwen21CacheMode.dtype,
+                    legacyV12 = workflowMode.qwen21OriginalMode() == WorkflowMode.Qwen21SheetDesignerV12
+                )
+                applyQwen21OptionalLoras(graph, qwenOptionalExtra1Enabled, qwenOptionalSelectedExtra1,
+                    qwenOptionalExtra1Strength, qwenOptionalExtra2Enabled, qwenOptionalSelectedExtra2,
+                    qwenOptionalExtra2Strength)
+                applyQwenSheetDesignerPruna(graph, enabled = workflowMode.isQwen21Fast() || qwenPerformanceProfile == QwenPerformanceProfile.Fast)
+                validateQwen21OptionalLoraSelection(graph, qwenOptionalExtra1Enabled, qwenOptionalExtra2Enabled)
+                validateQwen21GraphModel(graph)
+                return graph
+            }
+            if (workflowMode.isQwen21PoseStudio()) {
+                val graph = buildQwenPoseStudioGraph(
+                    poseJson = poseStudioState,
+                    steps = if (workflowMode.isQwen21Fast()) 8 else qwenPerformanceProfile.effectiveSteps(modelFamily, steps),
+                    cfg = qwenPerformanceProfile.effectiveCfg(cfg).toDouble(),
+                    seed = seed.toLongOrNull() ?: System.currentTimeMillis(),
+                    width = qwen21Aspect.width,
+                    height = qwen21Aspect.height,
+                    extraPrompt = prompt,
+                    cacheDevice = qwen21CacheMode.device,
+                    cacheDtype = qwen21CacheMode.dtype
+                )
+                applyQwen21OptionalLoras(graph, qwenOptionalExtra1Enabled, qwenOptionalSelectedExtra1,
+                    qwenOptionalExtra1Strength, qwenOptionalExtra2Enabled, qwenOptionalSelectedExtra2,
+                    qwenOptionalExtra2Strength)
+                applyQwenPoseStudioPruna(graph, enabled = workflowMode.isQwen21Fast() || qwenPerformanceProfile == QwenPerformanceProfile.Fast)
+                validateQwen21OptionalLoraSelection(graph, qwenOptionalExtra1Enabled, qwenOptionalExtra2Enabled)
+                validateQwen21GraphModel(graph)
+                return graph
+            }
             val qwenMode = workflowMode.qwen21OriginalMode()
             val qwenGraphMode = workflowMode.qwen21GraphMode()
             val graph = buildQwen21Workflow(
@@ -8250,6 +9446,7 @@ private object ComfyApi {
             if (workflowMode == WorkflowMode.Qwen21CharacterReplacementFast) {
                 applyQwen21BodySwapLora(submittedGraph)
             }
+            validateQwen21OptionalLoraSelection(submittedGraph, qwenOptionalExtra1Enabled, qwenOptionalExtra2Enabled)
             if (workflowMode.isQwen21Turbo()) validateQwen21TurboGraph(
                 submittedGraph,
                 if (workflowMode.isQwen21TurboQ8()) QWEN21_TURBO_Q8_GGUF else QWEN21_TURBO_GGUF
@@ -8317,6 +9514,10 @@ private object ComfyApi {
             WorkflowMode.Qwen21ExpressionFast, WorkflowMode.Qwen21PhysiqueFast,
             WorkflowMode.Qwen21HumanCreatorFast, WorkflowMode.Qwen21Pruna8StepFast ->
                 throw IllegalArgumentException("Qwen Image 2.1 Fast workflows require the Qwen Image 2.1 model family.")
+            WorkflowMode.Qwen21SheetDesignerV13, WorkflowMode.Qwen21SheetDesignerV12, WorkflowMode.Qwen21PoseStudio ->
+                throw IllegalArgumentException("Qwen Image 2.1 designer and pose workflows require the Qwen Image 2.1 model family.")
+            WorkflowMode.Qwen21SheetDesignerV13Fast, WorkflowMode.Qwen21SheetDesignerV12Fast, WorkflowMode.Qwen21PoseStudioFast ->
+                throw IllegalArgumentException("Qwen Image 2.1 Fast designer and pose workflows require the Qwen Image 2.1 model family.")
         }
     }
 
@@ -9210,6 +10411,7 @@ private fun Context.saveHistoryResult(result: GenerateResult, originalBytes: Byt
             .put("promptText", result.promptText)
             .put("workflowLabel", result.workflowLabel)
             .put("modelDetails", result.modelDetails)
+            .put("generationSnapshot", result.generationSnapshot)
             .put("comfyPromptId", result.comfyPromptId)
     )
     for (index in 0 until existing.length()) {
@@ -9284,6 +10486,7 @@ private fun Context.loadHistoryResults(): List<GenerateResult> {
                 workflowLabel = item.optString("workflowLabel").takeIf { it.isNotBlank() },
                 modelDetails = sanitizeSavedModelDetails(savedFamily, item.optString("modelDetails").takeIf { it.isNotBlank() }),
                 comfyPromptId = item.optString("comfyPromptId").takeIf { it.isNotBlank() },
+                generationSnapshot = item.optString("generationSnapshot").takeIf { it.isNotBlank() },
                 historyResultPath = resultFile.absolutePath,
                 historyOriginalPath = originalFile.absolutePath
             )
@@ -9324,13 +10527,8 @@ private fun Context.updateComfyProgress(message: String, progress: Float?) {
     val intent = Intent(this, ComfyKeepAliveService::class.java)
         .putExtra(ComfyKeepAliveService.EXTRA_TEXT, message.ifBlank { "Generating..." })
         .putExtra(ComfyKeepAliveService.EXTRA_PROGRESS, progress?.coerceIn(0f, 1f) ?: -1f)
-    runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-    }
+    // Progress is not a service start request; only startComfyKeepAlive owns that transition.
+    runCatching { startService(intent) }
 }
 
 private fun Context.stopComfyKeepAlive() {
@@ -9424,7 +10622,7 @@ private fun Context.savePackToGallery(items: List<GenerateResult>, packName: Str
     }.getOrDefault(false)
 }
 
-private const val WORKFLOW_TEMPLATE = """
+internal const val WORKFLOW_TEMPLATE = """
 {
   "9":{"inputs":{"images":["75:65",0]},"class_type":"PreviewImage","_meta":{"title":"Preview Image"}},
   "76":{"inputs":{"image":"comfyapp_input.png"},"class_type":"LoadImage","_meta":{"title":"Load Image"}},

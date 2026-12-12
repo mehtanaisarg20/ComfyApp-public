@@ -19,7 +19,19 @@ class ModelFamilyTest {
 
         val turboQ8 = recentWorkflowKeysAfterSelection(qwenPose, ModelFamily.QwenImage21, WorkflowMode.Qwen21TurboQ8Edit)
         assertEquals("QwenImage21:Qwen21TurboQ8Edit", turboQ8.first())
-        assertEquals(4, recentWorkflowKeysAfterSelection(turboQ8, ModelFamily.WanVideo, WorkflowMode.VideoPersonReplace).size)
+        assertEquals(5, recentWorkflowKeysAfterSelection(turboQ8, ModelFamily.WanVideo, WorkflowMode.VideoPersonReplace).size)
+    }
+
+    @Test
+    fun recentsKeepMoreThanFourDistinctWorkflows() {
+        val modes = listOf(WorkflowMode.Qwen21StandardCreate, WorkflowMode.QwenEdit,
+            WorkflowMode.Qwen21StandardPoseTransfer, WorkflowMode.Qwen21TurboQ8Edit,
+            WorkflowMode.Qwen21Pruna8Step)
+        val recent = modes.fold(emptyList<String>()) { items, mode ->
+            recentWorkflowKeysAfterSelection(items, ModelFamily.QwenImage21, mode)
+        }
+        assertEquals(5, recent.size)
+        assertEquals("QwenImage21:Qwen21Pruna8Step", recent.first())
     }
 
     @Test
@@ -99,9 +111,9 @@ class ModelFamilyTest {
     @Test
     fun qwen21TaskLibraryGroupsFastGraphsWithoutChangingTaskIdentity() {
         val tasks = ModelFamily.QwenImage21.workflowTasks()
-        assertEquals(26, tasks.size)
-        assertEquals(10, tasks.count { it.isQwen21Fast() })
-        assertEquals(16, tasks.count { !it.isQwen21Fast() })
+        assertEquals(32, tasks.size)
+        assertEquals(13, tasks.count { it.isQwen21Fast() })
+        assertEquals(19, tasks.count { !it.isQwen21Fast() })
         assertEquals(tasks.size, tasks.distinct().size)
         assertTrue(WorkflowMode.Qwen21VideoEdit in tasks)
         assertTrue(WorkflowMode.Qwen21CharacterReplacementFast in tasks)
@@ -223,6 +235,12 @@ class ModelFamilyTest {
             family.executionSummary(WorkflowMode.Qwen21CreateFast, QwenPerformanceProfile.Custom, 25))
         assertEquals("Pruna adapter · fixed 8 steps",
             family.executionSummary(WorkflowMode.Qwen21Pruna8Step, QwenPerformanceProfile.Balanced, 25))
+        for (mode in listOf(WorkflowMode.Qwen21SheetDesignerV12, WorkflowMode.Qwen21SheetDesignerV13, WorkflowMode.Qwen21PoseStudio)) {
+            assertEquals("Pruna 8-step", QwenPerformanceProfile.Fast.displayLabel(family, mode))
+            val summary = family.executionSummary(mode, QwenPerformanceProfile.Fast, 8)
+            assertTrue(summary.startsWith("Experimental ·"))
+            assertTrue(summary.contains("quality not validated"))
+        }
         assertTrue(family.workflowDescription(WorkflowMode.Qwen21StandardCreate).contains("no Pruna"))
         assertTrue(family.workflowDescription(WorkflowMode.Qwen21CreateFast).contains("Pruna 8-step"))
     }
@@ -273,7 +291,7 @@ class ModelFamilyTest {
             val attentionLoader = classNodes(graph, "ModelAttentionBackend").single()
                 .getJSONObject("inputs").getJSONArray("model").getString(0)
             assertEquals("UnetLoaderGGUFAdvanced", graph.getJSONObject(attentionLoader).getString("class_type"))
-            assertEquals("qwen3vl_8b_bf16.safetensors", classNodes(graph, "CLIPLoader").single()
+            assertEquals("qwen3vl_8b_w4a8.safetensors", classNodes(graph, "CLIPLoader").single()
                 .getJSONObject("inputs").getString("clip_name"))
             assertEquals("qwen_image_2.1_vae_bf16.safetensors", classNodes(graph, "VAELoader").single()
                 .getJSONObject("inputs").getString("vae_name"))
@@ -289,7 +307,7 @@ class ModelFamilyTest {
         assertEquals(8, family.defaultStepsFor(WorkflowMode.Qwen21TurboEdit))
         assertEquals("Create — Turbo GGUF F16", family.workflowLabel(WorkflowMode.Qwen21TurboCreate))
         assertEquals("Edit — Turbo GGUF F16", family.workflowLabel(WorkflowMode.Qwen21TurboEdit))
-        assertTrue(family.workflowDescription(WorkflowMode.Qwen21TurboEdit).contains("BF16 encoder"))
+        assertTrue(family.workflowDescription(WorkflowMode.Qwen21TurboEdit).contains("W4A8 encoder"))
         assertTrue(family.executionSummary(WorkflowMode.Qwen21TurboEdit, QwenPerformanceProfile.Custom, 25).contains("fixed 8 steps"))
         assertEquals(ModelFamily.QwenImage21 to WorkflowMode.Qwen21TurboEdit,
             normalizeWorkflowSelection(ModelFamily.LegacyQwen, WorkflowMode.Qwen21TurboEdit))
@@ -326,7 +344,7 @@ class ModelFamilyTest {
             assertEquals("default", loader.getString("dequant_dtype"))
             assertEquals("default", loader.getString("patch_dtype"))
             assertFalse(loader.getBoolean("patch_on_device"))
-            assertEquals("qwen3vl_8b_bf16.safetensors", classNodes(graph, "CLIPLoader").single()
+            assertEquals("qwen3vl_8b_w4a8.safetensors", classNodes(graph, "CLIPLoader").single()
                 .getJSONObject("inputs").getString("clip_name"))
             assertEquals("qwen_image_2.1_vae_bf16.safetensors", classNodes(graph, "VAELoader").single()
                 .getJSONObject("inputs").getString("vae_name"))
@@ -474,17 +492,34 @@ class ModelFamilyTest {
             WorkflowMode.Qwen21StandardExpressionTransfer to WorkflowMode.Qwen21ExpressionFast,
             WorkflowMode.Qwen21StandardPhysiqueTransfer to WorkflowMode.Qwen21PhysiqueFast,
             WorkflowMode.Qwen21StandardHumanCreator to WorkflowMode.Qwen21HumanCreatorFast,
-            WorkflowMode.Qwen21Pruna8Step to WorkflowMode.Qwen21Pruna8StepFast
+            WorkflowMode.Qwen21Pruna8Step to WorkflowMode.Qwen21Pruna8StepFast,
+            WorkflowMode.Qwen21SheetDesignerV13 to WorkflowMode.Qwen21SheetDesignerV13Fast,
+            WorkflowMode.Qwen21SheetDesignerV12 to WorkflowMode.Qwen21SheetDesignerV12Fast,
+            WorkflowMode.Qwen21PoseStudio to WorkflowMode.Qwen21PoseStudioFast
         )
         val catalog = ModelFamily.QwenImage21.workspaceModes()
-        assertEquals(26, catalog.size)
+        assertEquals(32, catalog.size)
+        assertTrue(WorkflowMode.Qwen21SheetDesignerV13 in catalog)
+        assertTrue(WorkflowMode.Qwen21SheetDesignerV12 in catalog)
+        assertTrue(WorkflowMode.Qwen21PoseStudio in catalog)
+        assertEquals(25, ModelFamily.QwenImage21.defaultStepsFor(WorkflowMode.Qwen21SheetDesignerV13))
+        assertEquals(25, ModelFamily.QwenImage21.defaultStepsFor(WorkflowMode.Qwen21SheetDesignerV12))
+        assertEquals(25, ModelFamily.QwenImage21.defaultStepsFor(WorkflowMode.Qwen21PoseStudio))
+        assertTrue(ModelFamily.QwenImage21.usesQwenOptionalLoras(WorkflowMode.Qwen21SheetDesignerV13))
+        assertTrue(ModelFamily.QwenImage21.usesQwenOptionalLoras(WorkflowMode.Qwen21PoseStudio))
         pairs.forEach { (original, fast) ->
             assertTrue(original in catalog)
             assertTrue(fast in catalog)
             assertTrue(fast.isQwen21Fast())
             assertEquals(original, fast.qwen21OriginalMode())
             assertEquals(8, ModelFamily.QwenImage21.defaultStepsFor(fast))
-            assertTrue(ModelFamily.QwenImage21.workflowLabel(fast).contains("Fast"))
+            if (fast in listOf(WorkflowMode.Qwen21SheetDesignerV13Fast, WorkflowMode.Qwen21SheetDesignerV12Fast,
+                    WorkflowMode.Qwen21PoseStudioFast)) {
+                assertTrue(ModelFamily.QwenImage21.workflowLabel(fast).contains("Experimental"))
+                assertTrue(ModelFamily.QwenImage21.workflowDescription(fast).contains("quality not validated"))
+            } else {
+                assertTrue(ModelFamily.QwenImage21.workflowLabel(fast).contains("Fast"))
+            }
             assertTrue(ModelFamily.QwenImage21.workflowDescription(fast).contains("Kitchen Attention"))
             assertTrue(ModelFamily.QwenImage21.workflowGraphAsset(fast)?.let { File("src/main/assets/$it").isFile } == true)
             assertTrue(workspaceStateKey(ModelFamily.QwenImage21, original) != workspaceStateKey(ModelFamily.QwenImage21, fast))

@@ -7,6 +7,8 @@ __pycache__/
 !.env.example
 local.properties
 comfyui-control-token.txt
+comfyapp-controller-url.txt
+runtime.local.json
 *.keystore
 *.jks
 

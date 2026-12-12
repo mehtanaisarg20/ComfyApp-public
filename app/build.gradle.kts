@@ -20,8 +20,8 @@ android {
         applicationId = "com.local.comfyapp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "2.6.4"
+        versionCode = 53
+        versionName = "2.6.15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "COMFY_ADDRESS", deploymentString("comfy.address", "http://localhost:8188"))
         buildConfigField("String", "TAILSCALE_ADDRESS", deploymentString("tailscale.address", "https://your-laptop.example.ts.net:10000"))
