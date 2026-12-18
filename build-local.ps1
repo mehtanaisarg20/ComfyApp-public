@@ -7,10 +7,25 @@ if ($config.android_sdk) {
     $env:ANDROID_HOME = $config.android_sdk
     $env:ANDROID_SDK_ROOT = $config.android_sdk
 }
-$env:GRADLE_USER_HOME = Join-Path $root '.gradle-home'
-$env:TEMP = Join-Path $root 'tmp'
+$gradleHomeSetting = $env:COMFYAPP_GRADLE_USER_HOME
+$gradleHome = if ($gradleHomeSetting) {
+    if ([IO.Path]::IsPathRooted($gradleHomeSetting)) { [IO.Path]::GetFullPath($gradleHomeSetting) }
+    else { [IO.Path]::GetFullPath((Join-Path $root $gradleHomeSetting)) }
+} else {
+    Join-Path $root '.gradle-home'
+}
+$tempSetting = $env:COMFYAPP_TMPDIR
+$tempRoot = if ($tempSetting) {
+    if ([IO.Path]::IsPathRooted($tempSetting)) { [IO.Path]::GetFullPath($tempSetting) }
+    else { [IO.Path]::GetFullPath((Join-Path $root $tempSetting)) }
+} else {
+    Join-Path $root 'tmp'
+}
+$env:GRADLE_USER_HOME = $gradleHome
+$env:TEMP = $tempRoot
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+New-Item -ItemType Directory -Force $env:GRADLE_USER_HOME | Out-Null
 Push-Location $root
 try {
     & (Join-Path $root 'scripts/ensure_debug_keystore.ps1')

@@ -49,3 +49,10 @@ benchmark_runs/
 gradle/wrapper/gradle-wrapper.jar
 gradle/wrapper/*.download
 **/secure_temp/
+
+# Local exploratory QA artifacts and generated workflow captures
+.browser-temp/
+graphify-out/
+qa/
+pose_transfer_api.json
+qwen_edit_api.json

@@ -4592,6 +4592,14 @@ private fun ComfyApp(darkTheme: Boolean, onDarkThemeChange: (Boolean) -> Unit) {
                     .onFailure { error = "Could not share result: ${it.message}" }
             },
             onAgain = {
+                val snapshot = result?.generationSnapshot
+                if (!snapshot.isNullOrBlank()) {
+                    val restored = GenerationFavoritesStore(prefs).apply(context, snapshot)
+                    if (!restored) {
+                        error = "Could not restore this generation setup."
+                        return@ResultScreen
+                    }
+                }
                 result = null
                 progressText = ""
                 progressValue = null
@@ -7477,11 +7485,9 @@ private fun ResultScreen(
             if (result?.generationSnapshot != null) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
-                        if (!favoritesStore.apply(context, result.generationSnapshot)) {
-                            favoriteStatus = "Could not restore this generation setup."
-                        }
+                        onAgain()
                     }, modifier = Modifier.weight(1f).height(48.dp)) {
-                        Text("Recreate", fontSize = 15.sp)
+                        Text("Recreate · change images", fontSize = 14.sp)
                     }
                     OutlinedButton(onClick = { showFavoriteNameDialog = true }, modifier = Modifier.weight(1f).height(48.dp)) {
                         Text("Save combo", fontSize = 15.sp)
@@ -7489,8 +7495,10 @@ private fun ResultScreen(
                 }
             }
             favoriteStatus?.let { Text(it, color = GalleryPalette.Muted, fontSize = 12.sp) }
-            OutlinedButton(onClick = onAgain, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                Text("Generate Another", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            if (result?.generationSnapshot == null) {
+                OutlinedButton(onClick = onAgain, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Text("Back to editor", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
             }
             BottomNav(selected = Screen.Result, onGenerate = onGenerate, onQueue = onQueue, onHistory = {}, modifier = Modifier)
         }

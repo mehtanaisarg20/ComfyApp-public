@@ -18,15 +18,22 @@ and network access to Google Maven/Maven Central. The
 Gradle 8.10.2 wrapper and its bootstrap JAR are checksum-verified. The first
 build downloads Gradle and Android/Gradle dependencies.
 
-Windows PowerShell:
+Windows PowerShell (the one-command path detects/reuses JDK 17 and Android SDK
+components, creates ignored local config files only if absent, runs unit tests,
+and builds the phone APK):
 
 ```powershell
 git clone https://github.com/mehtanaisarg20/ComfyApp.git ComfyApp
 cd ComfyApp
-Copy-Item runtime.example.json runtime.local.json
-Copy-Item deployment.example.properties deployment.local.properties
-powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug
+powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
 ```
+
+Install the resulting `build\apks\ComfyApp-debug.apk` on an ARM64 Android
+phone, or run `adb install -r build\apks\ComfyApp-debug.apk` with USB debugging
+enabled. To build without running the setup checks again, use
+`powershell -File .\build-local.ps1 :app:testDebugUnitTest :app:assembleDebug`.
+The setup uses existing environment variables or ignored local configuration;
+it does not download models, ComfyUI, Python, Java, or Android SDK components.
 
 Linux (Android SDK/JDK must be installed and configured):
 
@@ -57,10 +64,14 @@ the bundled secure-node source without overwriting an existing installation;
 install missing Python dependencies into ComfyUI's existing environment only.
 Use `scripts/link_comfyui.bat` on Windows or `bash scripts/link_comfyui.sh` on
 Linux to record the existing ComfyUI folder and Python runtime locally. On
-Windows, `scripts/start_comfyui_control.vbs` runs the optional controller in
-the background. On Linux, run `bash scripts/start_comfyui_control.sh` in a
-terminal. The controller binds to Tailscale when available and only stops a
-ComfyUI process it can safely identify as its own.
+Windows, run `scripts/link_comfyui.bat` once, then
+`scripts/start_comfyui_control.vbs` to start the optional controller in the
+background. It uses an installed Python 3.10+; set `launcher_python` in the
+ignored `runtime.local.json` only when the normal Python command is not the one
+you want. On Linux, run `bash scripts/start_comfyui_control.sh` in a terminal.
+The controller binds to Tailscale when available and only stops a ComfyUI
+process it can safely identify as its own. The optional APK download server is
+started only after the configured APK exists.
 
 Enter the laptop address in app Settings or provide build-time defaults in
 `deployment.local.properties`. Existing saved phone settings take precedence.
