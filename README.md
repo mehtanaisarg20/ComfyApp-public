@@ -23,7 +23,7 @@ components, creates ignored local config files only if absent, runs unit tests,
 and builds the phone APK):
 
 ```powershell
-git clone https://github.com/mehtanaisarg20/ComfyApp.git ComfyApp
+git clone https://github.com/mehtanaisarg20/ComfyApp-public.git ComfyApp
 cd ComfyApp
 powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
 ```
@@ -38,7 +38,7 @@ it does not download models, ComfyUI, Python, Java, or Android SDK components.
 Linux (Android SDK/JDK must be installed and configured):
 
 ```bash
-git clone https://github.com/mehtanaisarg20/ComfyApp.git ComfyApp
+git clone https://github.com/mehtanaisarg20/ComfyApp-public.git ComfyApp
 cd ComfyApp
 cp deployment.example.properties deployment.local.properties
 export JAVA_HOME=/path/to/jdk-17
